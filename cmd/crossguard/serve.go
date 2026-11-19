@@ -70,6 +70,9 @@ type serveOptions struct {
 	// nftPath overrides the nftables binary (distros disagree on /usr/sbin vs
 	// /sbin; containers and tests may not have it in the default location).
 	nftPath string
+	// clientCA turns the management listener into mutual TLS: only peers holding a
+	// certificate signed by this CA can complete the handshake.
+	clientCA string
 	// dataDir makes the store durable: <dataDir>/store.json is loaded at start-up
 	// and republished after every mutation.
 	dataDir    string
@@ -134,6 +137,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		"per-interface counter source for -local-agent (default /proc/net/dev)")
 	fs.StringVar(&opts.nftPath, "nft-path", "",
 		"nftables binary used by -local-agent (default /usr/sbin/nft)")
+	fs.StringVar(&opts.clientCA, "client-ca", "",
+		"PEM bundle of client CAs; when set the management listener requires a client certificate (mTLS)")
 	fs.StringVar(&opts.dataDir, "data-dir", "",
 		"durable state directory (users, policies, audit chain); empty keeps the in-memory store")
 	fs.StringVar(&opts.adminUser, "admin-user", "", "username of the administrator created at first start")
@@ -279,7 +284,19 @@ func serve(ctx context.Context, opts serveOptions) error {
 	if opts.tlsEnabled() {
 		// Same floor as management.ServeTLS; sharing TLSConfig keeps a second
 		// server from quietly speaking TLS 1.2.
-		srv.TLSConfig = management.TLSConfig()
+		tlsCfg := management.TLSConfig()
+		if opts.clientCA != "" {
+			bundle, rerr := os.ReadFile(opts.clientCA)
+			if rerr != nil {
+				return fmt.Errorf("read client CA %s: %w", opts.clientCA, rerr)
+			}
+			tlsCfg, rerr = management.TLSConfigWithClientCA(bundle)
+			if rerr != nil {
+				return rerr
+			}
+			log.Info("mutual TLS enabled", "client_ca", opts.clientCA)
+		}
+		srv.TLSConfig = tlsCfg
 	}
 	serveErr := make(chan error, 1)
 	go func() {

@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -270,6 +271,23 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // own listener so it can shut down gracefully) must not be able to lower the floor
 // by hand-building a config. internal/archtest fails the build on any tls.Config
 // literal that does not pin MinVersion to TLS 1.3.
+// TLSConfigWithClientCA is TLSConfig plus mutual TLS: the listener requires a
+// client certificate that chains to one of the CAs in the bundle.
+//
+// This is the management-plane answer to "anyone who can reach :8443 may try to
+// log in". With it, an unauthenticated peer cannot even complete the handshake, so
+// the password path is never exposed to the network.
+func TLSConfigWithClientCA(pemBundle []byte) (*tls.Config, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBundle) {
+		return nil, errors.New("management: client CA bundle contains no certificate")
+	}
+	cfg := TLSConfig()
+	cfg.ClientCAs = pool
+	cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	return cfg, nil
+}
+
 func TLSConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
