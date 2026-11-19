@@ -128,12 +128,14 @@ async function pollPosture() {
   }
   if (r.status !== 200) {
     renderControls(null, errorText(r, '读取防护态势失败'));
+    renderAlerts(null);
     return;
   }
   var changes = diffPosture(state.prevPosture, r.body);
   state.prevPosture = r.body;
   state.posture = r.body;
   renderControls(r.body, '');
+  renderAlerts(r.body);
   pushEvents(changes);
 }
 
@@ -311,6 +313,47 @@ function chip(control) {
 
 // renderControls paints the protection board. A missing posture is shown as an
 // explicit error row, never as a silently empty board.
+function renderAlerts(posture) {
+  var box = $('alerts');
+  while (box.firstChild) box.removeChild(box.firstChild);
+  if (!posture) { box.appendChild(alertHint('无法读取防护态势')); return; }
+  var items = [];
+  (posture.controls || []).forEach(function (c) {
+    if (c.state === 'warn' || c.state === 'off') {
+      items.push({ sev: c.state === 'off' ? 'critical' : 'warn', who: c.name, why: c.detail || c.id });
+    }
+  });
+  (posture.agents || []).forEach(function (a) {
+    ['health', 'rollback', 'drift', 'policy'].forEach(function (k) {
+      var pr = a[k];
+      if (!pr) return;
+      if (pr.state === 'warn' || pr.state === 'unknown') {
+        items.push({ sev: pr.state === 'warn' ? 'warn' : 'warn', who: (a.hostname || a.agentId) + ' ' + k, why: pr.detail || pr.state });
+      }
+    });
+  });
+  if (!items.length) { box.appendChild(alertHint('无告警')); return; }
+  items.forEach(function (it) {
+    var div = document.createElement('div');
+    div.className = 'alert ' + it.sev;
+    var who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = it.who;
+    var why = document.createElement('span');
+    why.className = 'why';
+    why.textContent = it.why;
+    div.appendChild(who); div.appendChild(why);
+    box.appendChild(div);
+  });
+}
+
+function alertHint(text) {
+  var s = document.createElement('span');
+  s.className = 'hint';
+  s.textContent = text;
+  return s;
+}
+
 function renderControls(posture, errText) {
   const box = $('controls');
   while (box.firstChild) box.removeChild(box.firstChild);

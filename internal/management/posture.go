@@ -100,22 +100,31 @@ type (
 func (s *Server) handlePosture(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), overviewOverallBudget)
 	defer cancel()
-
-	out := Posture{At: s.now().UTC().Format(time.RFC3339Nano)}
-
-	agents, err := s.store.ListAgents(r.Context())
+	out, err := s.buildPosture(ctx)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// buildPosture computes the whole board. It is shared by the JSON endpoint and the
+// Prometheus exporter so the console and the alerting pipeline can never disagree
+// about what "warn" means.
+func (s *Server) buildPosture(ctx context.Context) (Posture, error) {
+	out := Posture{At: s.now().UTC().Format(time.RFC3339Nano)}
+	agents, err := s.store.ListAgents(ctx)
+	if err != nil {
+		return out, err
+	}
 	for _, a := range agents {
 		out.Agents = append(out.Agents, s.agentPosture(ctx, a))
 	}
-	out.Audit = s.auditPosture(r.Context())
-	out.Policies = s.policyPosture(r.Context())
-	out.Access = s.accessPosture(r.Context())
+	out.Audit = s.auditPosture(ctx)
+	out.Policies = s.policyPosture(ctx)
+	out.Access = s.accessPosture(ctx)
 	out.Controls = s.controls(out)
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // agentPosture probes one host. Every probe is bounded and every failure becomes a

@@ -58,6 +58,7 @@ func (s *Server) routeTable() []route {
 		// Observability.
 		{"GET /api/v1/traffic", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handleTrafficOverview},
 		{"GET /api/v1/posture", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handlePosture},
+		{"GET /api/v1/metrics", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handleMetrics},
 		{"GET /api/v1/logs", routeMeta{perm: PermLogRead, resourceType: "log"}, s.handleListLogs},
 		{"GET /api/v1/audit", routeMeta{perm: PermAuditRead, action: ActionAuditRead, resourceType: "audit"}, s.handleListAudit},
 		{"GET /api/v1/audit/verify", routeMeta{perm: PermAuditRead, action: ActionAuditRead, resourceType: "audit"}, s.handleVerifyAudit},
@@ -91,6 +92,10 @@ func (s *Server) routes() http.Handler {
 	// The dashboard is static and unauthenticated; it authenticates itself against
 	// the API, so no session is ever baked into the assets.
 	s.registerUIRoutes(mux)
+	// Liveness and readiness are unauthenticated on purpose: a probe that needs a
+	// credential cannot report "the credential store is down".
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
 	// The catch-all is reachable without a credential, so it gets the same
 	// pre-authentication ceiling as everything else instead of being the one
 	// unthrottled entry point.

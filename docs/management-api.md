@@ -161,6 +161,12 @@ crossguard serve -insecure-http -addr 127.0.0.1:8443 \
 并通过 `Traffic` 采样器把本机 `/proc/net/dev` 与 `nft` 规则计数送进大屏；
 非 Linux 主机上接口读数不可用，页面会显示采样错误而不是零值。
 
+## 探针：`/healthz` 与 `/readyz`
+
+- `GET /healthz`：只证明进程在服务，永远 200；
+- `GET /readyz`：存储可读 + 审计链校验通过才 200，否则 503 并给出原因（`unready: audit chain: ...`）。
+两者**不需要凭据**：需要凭据的探针无法报告"凭据存储本身挂了"。
+
 ## 防护态势（`/api/v1/posture`）
 
 大屏顶部那条「防护态势」来自这个接口：它把产品内建的检测与措施聚合成一个可渲染的状态板，
@@ -181,6 +187,7 @@ crossguard serve -insecure-http -addr 127.0.0.1:8443 \
 
 每台主机还单独给出 `health` / `rollback` / `drift` / `policy` 四项探针结果，
 以及 `audit`（链状态）、`policies`（生命周期计数）、`access`（近 1 小时拒绝与登录统计）。
+| `GET` | `/api/v1/metrics` | `agent:read` | - | Prometheus 文本格式（`version=0.0.4`）：姿态、审计链、策略、逐主机探针 |
 | `GET` | `/api/v1/logs` | `log:read` | - | 数据面判决日志（AI_CONTEXT.md 9.2 字段） |
 | `GET` | `/api/v1/audit` | `audit:read` | `audit.read` | 审计查询；**读取审计本身也被审计** |
 | `GET` | `/api/v1/audit/verify` | `audit:read` | `audit.read` | 校验哈希链（第 6 节） |
