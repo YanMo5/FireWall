@@ -90,6 +90,10 @@ const (
 )
 
 // Terminal reports whether a further apply needs a new version first.
+//
+// The three end states of the documented lifecycle: applied, aborted and rolled
+// back. "applying" is deliberately not terminal (a stale row must be repairable)
+// and neither is "draft" (it has not been gated yet).
 func (s PolicyStatus) Terminal() bool {
 	return s == PolicyApplied || s == PolicyRolledBack || s == PolicyAborted
 }

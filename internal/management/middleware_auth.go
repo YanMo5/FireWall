@@ -48,11 +48,23 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			writeError(w, unauthenticated("invalid or expired session"))
 			return
 		}
-		ctx := context.WithValue(r.Context(), ctxKeyPrincipal, principal{
-			UserID: sess.UserID, Username: sess.Username, Role: sess.Role,
-		})
+		// Re-read the account on every request: a demoted or deleted operator must
+		// lose access now, not when the session happens to expire. The session
+		// carries identity; the store carries authority.
+		user, err := s.store.UserByUsername(r.Context(), sess.Username)
+		if err != nil {
+			s.recordDenied(r, "session belongs to an account that no longer exists")
+			_ = s.sessions.Delete(r.Context(), token)
+			writeError(w, unauthenticated("invalid or expired session"))
+			return
+		}
+		p := principal{UserID: user.ID, Username: user.Username, Role: user.Role}
+		ctx := context.WithValue(r.Context(), ctxKeyPrincipal, p)
 		ctx = context.WithValue(ctx, ctxKeySession, sess)
 		ctx = context.WithValue(ctx, ctxKeyViaCookie, viaCookie)
+		if id, ok := identityFrom(ctx); ok {
+			id.set(p)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -124,7 +136,7 @@ func (s *Server) authorize(perm Permission, next http.Handler) http.Handler {
 			return
 		}
 		if !Can(p.Role, perm) {
-			_ = s.record(r.Context(), AuditEntry{
+			s.auditDenial(r.Context(), "deny:user:"+p.UserID, AuditEntry{
 				ActorID: p.UserID, ActorName: p.Username, ActorRole: p.Role,
 				Action: ActionAuthDenied, ResourceType: "route", ResourceID: r.URL.Path,
 				Outcome: OutcomeDenied, StatusCode: http.StatusForbidden,
@@ -139,12 +151,29 @@ func (s *Server) authorize(perm Permission, next http.Handler) http.Handler {
 
 // recordDenied writes an audit row for a request that never became a principal.
 func (s *Server) recordDenied(r *http.Request, detail string) {
-	_ = s.record(r.Context(), AuditEntry{
+	s.auditDenial(r.Context(), "deny:ip:"+clientIP(r), AuditEntry{
 		ActorID: "anonymous", ActorName: "anonymous", ActorRole: roleNone,
 		Action: ActionAuthDenied, ResourceType: "session", ResourceID: r.URL.Path,
 		Outcome: OutcomeDenied, StatusCode: http.StatusUnauthorized,
 		Detail: string(mustJSON(map[string]string{"reason": detail})),
 	})
+}
+
+// auditDenial appends a denial row subject to a per-key budget.
+//
+// Every rejected credential used to append a row unconditionally, which made the
+// audit trail the cheapest memory-exhaustion vector the API had: no credential was
+// needed, only requests. Past the budget the event is logged (with the request id)
+// and counted by the rate limiter, so a stuffing run still shows up without being
+// able to grow the store without bound.
+func (s *Server) auditDenial(ctx context.Context, key string, e AuditEntry) {
+	if ok, _ := s.denyLimit.allow(key); !ok {
+		s.log.Warn("audit denial suppressed by budget",
+			"request_id", requestIDFrom(ctx), "action", e.Action,
+			"source_ip", sourceIPFrom(ctx), "path", e.Path)
+		return
+	}
+	_ = s.record(ctx, e)
 }
 
 // record fills the denormalised request fields and appends the row. Every write in

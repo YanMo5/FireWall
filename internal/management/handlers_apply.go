@@ -133,7 +133,10 @@ func (s *Server) handleDryRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req dryRunRequest
-	if r.ContentLength > 0 {
+	// Chunked bodies report ContentLength -1. Skipping them would silently drop a
+	// caller's agentIds and turn a targeted dry-run into a fleet-wide one, which is
+	// exactly the evidence the apply gate then trusts.
+	if r.ContentLength != 0 {
 		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, err)
 			return
@@ -226,17 +229,20 @@ func (s *Server) handleDryRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // recordedDryRun returns the stored L4 validation of the policy's current version,
-// if it exists and still describes the stored document. This is the precondition
-// for apply: "a dry-run happened once" is not enough, it must have happened for
-// exactly this checksum.
-func (s *Server) recordedDryRun(ctx context.Context, p Policy) (Validation, bool) {
+// if it exists and still describes the stored document, together with the set of
+// agents whose kernel actually accepted the candidate.
+//
+// Two facts are required, not one: the checksum pins the document, and the agent
+// set pins the hosts. Handing one host's "nft --check passed" to the rest of the
+// fleet would turn a single kernel probe into fleet-wide evidence.
+func (s *Server) recordedDryRun(ctx context.Context, p Policy) (Validation, map[string]bool, bool) {
 	v, err := s.store.PolicyVersion(ctx, p.ID, p.Version)
 	if err != nil || v.Validation == "" {
-		return Validation{}, false
+		return Validation{}, nil, false
 	}
 	var val Validation
 	if err := json.Unmarshal([]byte(v.Validation), &val); err != nil {
-		return Validation{}, false
+		return Validation{}, nil, false
 	}
 	hasL4 := false
 	for _, l := range val.Layers {
@@ -246,9 +252,26 @@ func (s *Server) recordedDryRun(ctx context.Context, p Policy) (Validation, bool
 		}
 	}
 	if !hasL4 || !val.OK || val.Checksum != p.Checksum {
-		return val, false
+		return val, nil, false
 	}
-	return val, true
+	// The report is the gate payload written by handleDryRun; only the agents it
+	// names (and that passed) may be targets of the apply.
+	var stored struct {
+		DryRuns []DryRunReport `json:"dryRuns"`
+	}
+	if err := json.Unmarshal([]byte(val.Report), &stored); err != nil {
+		return val, nil, false
+	}
+	covered := make(map[string]bool, len(stored.DryRuns))
+	for _, rep := range stored.DryRuns {
+		if rep.OK {
+			covered[rep.AgentID] = true
+		}
+	}
+	if len(covered) == 0 {
+		return val, nil, false
+	}
+	return val, covered, true
 }
 
 // applyRefusal builds the 423 that every "we did not touch your hosts" path returns.
@@ -313,7 +336,8 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 			"policy %s v%d has not passed an L4 dry-run; run dry-run first", p.ID, p.Version))
 		return
 	}
-	if _, ok := s.recordedDryRun(ctx, p); !ok {
+	_, dryRunCovered, ok := s.recordedDryRun(ctx, p)
+	if !ok {
 		writeError(w, applyRefusal(RefusalDryRunRequired,
 			"no successful L4 dry-run is recorded for policy %s v%d (checksum %s); run dry-run first",
 			p.ID, p.Version, p.Checksum))
@@ -329,6 +353,18 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
 	agents, apiErr := s.targetAgents(ctx, p, req.AgentIDs, true)
 	if apiErr != nil {
 		writeError(w, apiErr)
+		return
+	}
+	var notDryRun []string
+	for _, a := range agents {
+		if !dryRunCovered[a.ID] {
+			notDryRun = append(notDryRun, a.ID)
+		}
+	}
+	if len(notDryRun) > 0 {
+		writeError(w, applyRefusal(RefusalDryRunRequired,
+			"agent(s) %s did not take part in the L4 dry-run for checksum %s; dry-run on every target agent first",
+			strings.Join(notDryRun, ", "), p.Checksum))
 		return
 	}
 	previous := p.Status
@@ -568,6 +604,15 @@ func (s *Server) rollbackAgents(ctx context.Context, w http.ResponseWriter, r *h
 	if succeeded == 0 {
 		writeError(w, newError(http.StatusInternalServerError, CodeInternal,
 			"rollback did not succeed on any agent").WithDetails(results))
+		return
+	}
+	if succeeded < len(results) {
+		// A fleet where only some hosts were restored no longer agrees with
+		// itself. Reporting 200 and marking the policy rolled back would repeat
+		// exactly the lie the apply path refuses to tell (423, partially applied).
+		writeError(w, applyRefusal(CodeSafetyPrecondition,
+			"rollback restored %d of %d agents; the fleet disagrees and needs attention",
+			succeeded, len(results)).WithDetails(results))
 		return
 	}
 	next := p

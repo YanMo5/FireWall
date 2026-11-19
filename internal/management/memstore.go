@@ -262,6 +262,13 @@ func (m *MemoryStore) UpdatePolicy(ctx context.Context, p Policy, v PolicyVersio
 		return fmt.Errorf("%w: policy %q is at version %d, cannot write version %d",
 			ErrConflict, p.ID, cur.Version, p.Version)
 	}
+	// The status carried by the new head must be a legal successor of the stored
+	// one. Doing this here, in the same critical section as the write, is what
+	// lets the handler demote and append atomically.
+	if !canTransition(cur.Status, p.Status) {
+		return fmt.Errorf("%w: policy %q cannot move from %s to %s while writing version %d",
+			ErrConflict, p.ID, cur.Status, p.Status, p.Version)
+	}
 	for _, existing := range m.policies {
 		if existing.Name == p.Name && existing.ID != p.ID {
 			return fmt.Errorf("%w: policy name %q is already used by %s", ErrConflict, p.Name, existing.ID)
@@ -543,8 +550,20 @@ func (m *MemoryStore) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntr
 // page: a break before the window is exactly what an attacker would hide.
 func (m *MemoryStore) VerifyAudit(ctx context.Context) (AuditVerify, error) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	rows := make([]AuditEntry, len(m.audit))
 	copy(rows, m.audit)
-	return VerifyChain(rows), nil
+	// seq counts every row this store appended and never decreases, so a trail
+	// shorter than seq means rows were removed from the tail - the one form of
+	// tampering a pure prev-hash walk cannot see.
+	appended := m.seq
+	m.mu.RUnlock()
+	res := VerifyChain(rows)
+	if res.OK && int64(len(rows)) != appended {
+		return AuditVerify{
+			OK:      false,
+			Entries: int64(len(rows)),
+			Detail:  "the trail is shorter than the number of rows this store appended: rows were removed from the tail",
+		}, nil
+	}
+	return res, nil
 }

@@ -314,20 +314,13 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 	next.RuleCount = len(res.Policy.Spec.Rules)
 	next.UpdatedAt = now
 	v := newVersionRow(next, res, actor, now)
+	// One atomic write carries both the new version and the demotion to draft.
+	// Demoting afterwards (the previous shape) made the CAS fail because the row
+	// was already draft, so the caller got a 500 while the version had been
+	// committed - the head claimed a document it no longer described.
 	if err := s.store.UpdatePolicy(r.Context(), next, v); err != nil {
 		writeError(w, err)
 		return
-	}
-	if cur.Status != PolicyDraft {
-		if err := s.store.SetPolicyStatus(r.Context(), next.ID, cur.Status, PolicyDraft); err != nil {
-			// The version is written but the demotion failed. Report it: leaving
-			// the head marked "applied" while its document changed is exactly the
-			// drift this column exists to prevent.
-			s.log.ErrorContext(r.Context(), "management: reset policy status failed",
-				"policy", next.ID, "from", cur.Status, "error", err)
-			writeError(w, internalErr(err))
-			return
-		}
 	}
 	writeJSON(w, http.StatusOK, policyDetail{
 		Policy: next, Document: json.RawMessage(next.Document),

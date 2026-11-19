@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // Cookie, header and context names shared by the middleware chain.
@@ -30,7 +31,36 @@ const (
 	ctxKeyUserAgent
 	ctxKeySession
 	ctxKeyViaCookie
+	ctxKeyIdentity
 )
+
+// identity carries the authenticated principal to the access log, which runs
+// outside the request context that authenticate builds. It is written once, before
+// the handler, and read after the response; the mutex keeps that safe under -race
+// even if a handler hands the request to a goroutine.
+type identity struct {
+	mu   sync.Mutex
+	user string
+	role Role
+}
+
+func (i *identity) set(p principal) {
+	i.mu.Lock()
+	i.user, i.role = p.Username, p.Role
+	i.mu.Unlock()
+}
+
+func (i *identity) get() (string, Role) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.user, i.role
+}
+
+// identityFrom returns the per-request identity holder, if requestID installed one.
+func identityFrom(ctx context.Context) (*identity, bool) {
+	id, ok := ctx.Value(ctxKeyIdentity).(*identity)
+	return id, ok
+}
 
 // principal is the authenticated caller.
 type principal struct {
@@ -113,7 +143,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 func (s *Server) requestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get(RequestIDHeader))
-		if id == "" || len(id) > 128 {
+		if id == "" || len(id) > 128 || !validRequestID(id) {
 			generated, err := newSessionToken()
 			if err != nil {
 				generated = fmt.Sprintf("req-%d", s.now().UnixNano())
@@ -122,6 +152,7 @@ func (s *Server) requestID(next http.Handler) http.Handler {
 		}
 		w.Header().Set(RequestIDHeader, id)
 		ctx := context.WithValue(r.Context(), ctxKeyRequestID, id)
+		ctx = context.WithValue(ctx, ctxKeyIdentity, &identity{})
 		ctx = context.WithValue(ctx, ctxKeySourceIP, clientIP(r))
 		ctx = context.WithValue(ctx, ctxKeyUserAgent, truncate(r.UserAgent(), 200))
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -174,14 +205,20 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		start := s.now()
 		rec := &statusRecorder{ResponseWriter: w}
 		next.ServeHTTP(rec, r)
-		p, _ := principalFrom(r.Context())
+		// The principal is stored in the context authenticate builds for the inner
+		// request, so this outer context can only see it through the holder that
+		// authenticate fills in.
+		user, role := "anonymous", roleNone
+		if id, ok := identityFrom(r.Context()); ok {
+			user, role = id.get()
+		}
 		s.log.Info("management request",
 			slog.String("request_id", requestIDFrom(r.Context())),
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.Int("status", rec.Status()),
-			slog.String("user", p.Username),
-			slog.String("role", p.Role.String()),
+			slog.String("user", user),
+			slog.String("role", role.String()),
 			slog.String("ip", sourceIPFrom(r.Context())),
 			slog.Int64("duration_ms", s.now().Sub(start).Milliseconds()))
 	})
@@ -205,6 +242,22 @@ func clientIP(r *http.Request) string {
 		return h
 	}
 	return r.RemoteAddr
+}
+
+// validRequestID accepts only the characters a correlation id may contain. The
+// header is client-supplied and lands in every audit row, so letting it carry
+// quotes, newlines or control bytes would let a caller shape the trail (and the
+// log). Anything else is replaced by a generated id rather than rejected.
+func validRequestID(s string) bool {
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '-', c == '_', c == '.', c == ':':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func truncate(s string, n int) string {

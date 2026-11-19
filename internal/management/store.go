@@ -74,8 +74,10 @@ type Store interface {
 	PolicyByName(ctx context.Context, name string) (Policy, error)
 	// CreatePolicy writes the head row and version 1 in one transaction.
 	CreatePolicy(ctx context.Context, p Policy, v PolicyVersion) error
-	// UpdatePolicy appends a new version and advances the head. It must fail with
-	// ErrConflict if p.Version is not p.Version-1 in the store (lost update).
+	// UpdatePolicy appends a new version and advances the head in one step. It must
+	// apply p.Status through the transition table (a version bump always demotes
+	// to draft) and must fail with ErrConflict if p.Version is not cur.Version+1 in
+	// the store (lost update).
 	UpdatePolicy(ctx context.Context, p Policy, v PolicyVersion) error
 	// SetPolicyStatus records a lifecycle transition; from is the expected
 	// current status so two racing transitions cannot both win.

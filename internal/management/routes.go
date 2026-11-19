@@ -66,22 +66,29 @@ func (s *Server) routeTable() []route {
 // Chain order, outermost first:
 //
 //	recoverer → requestID → securityHeaders → hostCheck → accessLog → bodyLimit
-//	→ [authenticate → requireCSRF → rateLimit(api) → authorize] → auditRequest → handler
+//	→ rateLimit(anon) → authenticate → requireCSRF → rateLimit(api) → authorize
+//	→ auditRequest → handler
 //
 // The order is load bearing:
 //   - recoverer is outermost so a panic anywhere still yields the error envelope;
 //   - requestID precedes everything that logs, because every log line and every
 //     audit row carries it;
+//   - rateLimit(anon) is a per-source-IP ceiling that runs before authenticate, so
+//     a credential-free flood cannot buy a session lookup and an audit append per
+//     request (the per-denial budget in middleware_auth.go bounds the store);
 //   - authenticate precedes authorize (authorize needs a principal);
 //   - requireCSRF sits between them so a forged cookie request is rejected before
 //     the RBAC decision is consulted, and is audited as a CSRF failure;
-//   - rateLimit is per principal, so it must run after authenticate.
+//   - rateLimit(api) is per principal, so it must run after authenticate.
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.routeTable() {
 		mux.Handle(rt.pattern, s.wrap(rt))
 	}
-	mux.HandleFunc("/", s.handleNotFound)
+	// The catch-all is reachable without a credential, so it gets the same
+	// pre-authentication ceiling as everything else instead of being the one
+	// unthrottled entry point.
+	mux.Handle("/", s.rateLimit(s.anonLimit, anonKey, http.HandlerFunc(s.handleNotFound)))
 
 	var h http.Handler = mux
 	h = s.bodyLimit(h)
@@ -105,13 +112,22 @@ func (s *Server) wrap(rt route) http.Handler {
 	if rt.meta.public {
 		// Login is the only unauthenticated route; it is limited per source IP so
 		// a credential-stuffing run cannot outrun a PBKDF2 verification budget.
-		return s.rateLimit(s.loginLimit, func(r *http.Request) string { return "login:" + clientIP(r) }, h)
+		return s.rateLimit(s.loginLimit, loginKey, h)
 	}
 	h = s.rateLimit(s.apiLimit, principalKey, h)
 	h = s.requireCSRF(h)
 	h = s.authenticate(h)
-	return h
+	return s.rateLimit(s.anonLimit, anonKey, h)
 }
+
+// anonKey keys every limiter that runs without a principal. Source IP is the only
+// identity available before authentication, and it is deliberately taken from the
+// connection, never from a header (see clientIP).
+func anonKey(r *http.Request) string { return "ip:" + clientIP(r) }
+
+// loginKey separates the login bucket from the pre-authentication API bucket, so a
+// client that exhausts one does not lock itself out of the other.
+func loginKey(r *http.Request) string { return "login:" + clientIP(r) }
 
 // principalKey keys the API rate limiter. Machine clients are keyed by user id, not
 // by IP: several operators may share a jump host, and one busy client must not

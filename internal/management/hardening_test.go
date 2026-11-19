@@ -1,0 +1,276 @@
+package management
+
+// Regression tests for the hardening pass of the management plane. Each test
+// names the invariant it pins, because every one of these was a live defect that
+// the previous suite did not cover: they are behaviour bugs, not compile bugs.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"testing"
+
+	"github.com/crossguard/crossguard/internal/platform"
+)
+
+// TestUnauthenticatedFloodCannotGrowAuditWithoutBound pins the per-denial audit
+// budget: a credential-free flood used to append one audit row per request.
+func TestUnauthenticatedFloodCannotGrowAuditWithoutBound(t *testing.T) {
+	env := newTestEnv(t, nil)
+	const attempts = 200
+	for i := 0; i < attempts; i++ {
+		status, _ := env.call(http.MethodGet, "/api/v1/policies", nil, "bogus-token")
+		if status != http.StatusUnauthorized {
+			t.Fatalf("attempt %d = %d, want 401", i, status)
+		}
+	}
+	rows, _, err := env.store.ListAudit(context.Background(), AuditFilter{Action: ActionAuthDenied, Limit: 1000})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("no denial row at all: the trail must still record the first attempts")
+	}
+	// The budget is 5/s with a burst of 50; the exact count depends on timing, so
+	// the assertion is on the bound, which is the property that matters.
+	if len(rows) > 120 {
+		t.Fatalf("audit rows for %d rejected requests = %d; the denial budget did not hold", attempts, len(rows))
+	}
+}
+
+// TestClientSuppliedRequestIDCannotShapeTheTrail pins the character set of the
+// correlation id, which lands in every audit row.
+func TestClientSuppliedRequestIDCannotShapeTheTrail(t *testing.T) {
+	env := newTestEnv(t, nil)
+	tok := env.token("admin")
+
+	do := func(id string) string {
+		req, err := http.NewRequest(http.MethodGet, env.base+"/api/v1/policies", nil)
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		req.Header.Set(RequestIDHeader, id)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := env.client.Do(req)
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.Header.Get(RequestIDHeader)
+	}
+
+	invalid := "bad id with spaces"
+	if got := do(invalid); got == invalid {
+		t.Fatalf("request id %q was accepted verbatim", got)
+	}
+	if got := do(invalid); len(got) != 64 {
+		t.Fatalf("rejected id was not replaced by a generated token: %q", got)
+	}
+	if got := do("trace-123.abc"); got != "trace-123.abc" {
+		t.Fatalf("valid request id was not echoed: %q", got)
+	}
+}
+
+// TestUpdatePolicyOnAppliedHeadDemotesAtomically pins that PUT on a non-draft
+// head is one atomic write: it used to commit the version and then fail the CAS
+// with 500.
+func TestUpdatePolicyOnAppliedHeadDemotesAtomically(t *testing.T) {
+	env := newTestEnv(t, nil)
+	pol := seedValidatedPolicy(t, env.store, "web-tier", "agt_1")
+	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
+	env.srv.appliers = fakeFactory{byAgent: map[string]*fakeApplier{"agt_1": {res: appliedOK("tkt_1")}}}
+	admin := env.token("admin")
+
+	if status, body := env.call(http.MethodPost, "/api/v1/policies/"+pol.ID+"/apply",
+		map[string]any{"agentIds": []string{"agt_1"}}, admin); status != http.StatusOK {
+		t.Fatalf("apply = %d %v; want 200", status, body)
+	}
+
+	status, body := env.call(http.MethodPut, "/api/v1/policies/"+pol.ID,
+		map[string]any{"document": json.RawMessage(validDocJSON(t, "web-tier")), "expectedVersion": 1}, admin)
+	if status != http.StatusOK {
+		t.Fatalf("update of an applied policy = %d %v; want 200", status, body)
+	}
+	head, err := env.store.PolicyByID(context.Background(), pol.ID)
+	if err != nil {
+		t.Fatalf("policy by id: %v", err)
+	}
+	if head.Version != 2 || head.Status != PolicyDraft {
+		t.Fatalf("head = v%d %s, want v2 draft", head.Version, head.Status)
+	}
+}
+
+// TestApplyRefusesAgentOutsideDryRun pins that one host's L4 evidence does not
+// authorise the rest of the fleet.
+func TestApplyRefusesAgentOutsideDryRun(t *testing.T) {
+	env := newTestEnv(t, nil)
+	pol := seedValidatedPolicy(t, env.store, "web-tier", "agt_1")
+	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
+	seedAgent(t, env, "agt_2", platform.TargetWindows, AgentOnline, 0)
+	admin := env.token("admin")
+
+	status, body := env.call(http.MethodPost, "/api/v1/policies/"+pol.ID+"/apply",
+		map[string]any{"agentIds": []string{"agt_1", "agt_2"}}, admin)
+	if status != http.StatusLocked || codeOf(t, body) != RefusalDryRunRequired {
+		t.Fatalf("apply beyond the dry-run set = %d %v; want 423 %s", status, body, RefusalDryRunRequired)
+	}
+	head, err := env.store.PolicyByID(context.Background(), pol.ID)
+	if err != nil {
+		t.Fatalf("policy by id: %v", err)
+	}
+	if head.Status != PolicyDryRunOK {
+		t.Fatalf("status after a refused apply = %s, want dry_run_ok", head.Status)
+	}
+}
+
+// TestRollbackThatOnlyPartlySucceedsIsRefused pins that a fleet which no longer
+// agrees is reported as 423 and is not marked rolled back.
+func TestRollbackThatOnlyPartlySucceedsIsRefused(t *testing.T) {
+	env, pol, _, _ := twoAgentEnv(t, nil)
+	ctx := context.Background()
+	if err := env.store.SetPolicyStatus(ctx, pol.ID, PolicyDryRunOK, PolicyApplying); err != nil {
+		t.Fatalf("set applying: %v", err)
+	}
+	if err := env.store.SetPolicyStatus(ctx, pol.ID, PolicyApplying, PolicyApplied); err != nil {
+		t.Fatalf("set applied: %v", err)
+	}
+	env.srv.appliers = fakeFactory{byAgent: map[string]*fakeApplier{
+		"agt_1": {res: appliedOK("tkt_1")},
+		"agt_2": {res: appliedOK("tkt_2"), rollbackErr: errors.New("snapshot missing")},
+	}}
+	admin := env.token("admin")
+
+	status, body := env.call(http.MethodPost, "/api/v1/policies/"+pol.ID+"/rollback",
+		map[string]any{"version": 1, "agentIds": []string{"agt_1", "agt_2"}}, admin)
+	if status != http.StatusLocked {
+		t.Fatalf("partial rollback = %d %v; want 423", status, body)
+	}
+	head, err := env.store.PolicyByID(ctx, pol.ID)
+	if err != nil {
+		t.Fatalf("policy by id: %v", err)
+	}
+	if head.Status == PolicyRolledBack {
+		t.Fatal("a partial rollback marked the policy rolled_back")
+	}
+}
+
+// TestAuditChainDetectsTailTruncation pins the check a pure prev-hash walk cannot
+// make: rows removed from the end leave a chain that still verifies.
+func TestAuditChainDetectsTailTruncation(t *testing.T) {
+	env := newTestEnv(t, nil)
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if _, err := env.store.AppendAudit(ctx, AuditEntry{Action: "test.action", Outcome: OutcomeSucceeded}); err != nil {
+			t.Fatalf("append audit: %v", err)
+		}
+	}
+	if res, err := env.store.VerifyAudit(ctx); err != nil || !res.OK {
+		t.Fatalf("fresh chain = %+v, %v", res, err)
+	}
+
+	env.store.mu.Lock()
+	env.store.audit = env.store.audit[:len(env.store.audit)-2]
+	env.store.mu.Unlock()
+
+	res, err := env.store.VerifyAudit(ctx)
+	if err != nil {
+		t.Fatalf("verify after truncation: %v", err)
+	}
+	if res.OK {
+		t.Fatal("tail truncation was not detected")
+	}
+	if res.Detail == "" {
+		t.Fatal("truncation was reported without an explanation")
+	}
+}
+
+// TestLoginLockoutIsPerAccount pins the brake against a spray spread over many
+// source addresses, which the per-IP limiter cannot see.
+func TestLoginLockoutIsPerAccount(t *testing.T) {
+	env := newTestEnv(t, nil)
+	for i := 0; i < loginMaxFails; i++ {
+		if status, _ := env.login("admin", "wrong password"); status != http.StatusUnauthorized {
+			t.Fatalf("attempt %d = %d, want 401", i, status)
+		}
+	}
+	status, body := env.login("admin", testPassword)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("correct password during a lockout = %d %v; want 429", status, body)
+	}
+	// The brake is per account: an unrelated operator must still be able to work.
+	if status, body := env.login("viewer", testPassword); status != http.StatusOK {
+		t.Fatalf("unrelated account = %d %v; want 200", status, body)
+	}
+}
+
+// TestDemotedRoleTakesEffectOnTheNextRequest pins that the session carries
+// identity, not authority.
+func TestDemotedRoleTakesEffectOnTheNextRequest(t *testing.T) {
+	env := newTestEnv(t, nil)
+	tok := env.token("admin")
+	if status, body := env.call(http.MethodPost, "/api/v1/policies",
+		map[string]any{"document": json.RawMessage(validDocJSON(t, "web-tier"))}, tok); status != http.StatusCreated {
+		t.Fatalf("create as admin = %d %v", status, body)
+	}
+
+	env.store.mu.Lock()
+	u := env.store.users["admin"]
+	u.Role = RoleViewer
+	env.store.users["admin"] = u
+	env.store.mu.Unlock()
+
+	status, body := env.call(http.MethodPost, "/api/v1/policies",
+		map[string]any{"document": json.RawMessage(validDocJSON(t, "web-tier-2"))}, tok)
+	if status != http.StatusForbidden {
+		t.Fatalf("demoted admin = %d %v; want 403 without re-login", status, body)
+	}
+}
+
+// TestChunkedDryRunKeepsTheAgentFilter pins that a chunked request body is decoded:
+// skipping it silently widened a targeted dry-run to the whole fleet.
+func TestChunkedDryRunKeepsTheAgentFilter(t *testing.T) {
+	env := newTestEnv(t, func(c *Config) { c.DryRun = fakeDryRun{} })
+	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
+	seedAgent(t, env, "agt_2", platform.TargetLinux, AgentOnline, 0)
+	admin := env.token("admin")
+
+	status, body := env.call(http.MethodPost, "/api/v1/policies",
+		map[string]any{"document": json.RawMessage(validDocJSON(t, "web-tier"))}, admin)
+	if status != http.StatusCreated {
+		t.Fatalf("create = %d %v", status, body)
+	}
+	id := mustMap(t, body, "policy")["id"].(string)
+
+	payload, err := json.Marshal(map[string]any{"agentIds": []string{"agt_1"}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, env.base+"/api/v1/policies/"+id+"/dry-run",
+		io.NopCloser(bytes.NewReader(payload)))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.ContentLength = -1 // what a chunked request looks like to the handler.
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+admin)
+	resp, err := env.client.Do(req)
+	if err != nil {
+		t.Fatalf("dry-run: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("chunked dry-run = %d %s", resp.StatusCode, raw)
+	}
+	var out dryRunResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out.DryRuns) != 1 || out.DryRuns[0].AgentID != "agt_1" {
+		t.Fatalf("dryRuns = %+v; want exactly agt_1 (the agentIds in the body were dropped)", out.DryRuns)
+	}
+}

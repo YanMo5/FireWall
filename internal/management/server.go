@@ -111,6 +111,14 @@ type Config struct {
 	RequestLimit RateLimit
 	// LoginLimit applies per source IP to POST /auth/login (default 0.2/s, burst 5).
 	LoginLimit RateLimit
+	// AnonLimit is the per-source-IP ceiling applied to every request before
+	// authentication (default 1000/s, burst 2000). It is a DoS backstop, not the
+	// policy: the tight budgets are LoginLimit and AuditDenyLimit.
+	AnonLimit RateLimit
+	// AuditDenyLimit bounds how many denial rows one actor may append per second
+	// (default 5/s, burst 50). Without it a credential-free flood turns the audit
+	// trail into the cheapest memory-exhaustion vector the API has.
+	AuditDenyLimit RateLimit
 	// AutoRollbackOnPartialApply controls whether a multi-agent apply rolls back
 	// the agents that already succeeded when a later agent fails (default true).
 	AutoRollbackOnPartialApply *bool
@@ -139,6 +147,9 @@ type Server struct {
 	now          func() time.Time
 	apiLimit     *limiter
 	loginLimit   *limiter
+	anonLimit    *limiter
+	denyLimit    *limiter
+	loginGuard   *loginGuard
 	autoRollback bool
 	applyMu      *keyedMutex
 	applyTimeout time.Duration
@@ -200,8 +211,17 @@ func New(cfg Config) (*Server, error) {
 	if s.maxAgents <= 0 {
 		s.maxAgents = 32
 	}
+	if cfg.AnonLimit.PerSecond <= 0 {
+		s.cfg.AnonLimit = RateLimit{PerSecond: 1000, Burst: 2000}
+	}
+	if cfg.AuditDenyLimit.PerSecond <= 0 {
+		s.cfg.AuditDenyLimit = RateLimit{PerSecond: 5, Burst: 50}
+	}
 	s.apiLimit = newLimiter(s.cfg.RequestLimit, s.now)
 	s.loginLimit = newLimiter(s.cfg.LoginLimit, s.now)
+	s.anonLimit = newLimiter(s.cfg.AnonLimit, s.now)
+	s.denyLimit = newLimiter(s.cfg.AuditDenyLimit, s.now)
+	s.loginGuard = newLoginGuard(s.now)
 
 	factory, err := newEngineFactory(engineFactoryConfig{
 		planes:       cfg.Planes,
@@ -255,10 +275,13 @@ func (s *Server) httpServer(addr string) *http.Server {
 		Handler:           s.handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    32 << 10,
-		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+		// A multi-agent apply legitimately runs for minutes. A 60s write deadline
+		// would drop the response while the server kept working, leaving the
+		// operator with a dead socket and no report of what happened to the fleet.
+		WriteTimeout:   s.applyTimeout + 30*time.Second,
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 32 << 10,
+		ErrorLog:       slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
 	}
 }
 

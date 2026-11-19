@@ -74,16 +74,27 @@ func auditDigest(e AuditEntry) string {
 // which is what the periodic anchor publication is for.
 func VerifyChain(entries []AuditEntry) AuditVerify {
 	prev := ""
+	var prevSeq int64
 	for i, e := range entries {
-		if i > 0 && e.PrevHash != prev {
-			return AuditVerify{OK: false, Entries: int64(len(entries)), FirstBrokenSeq: e.Seq,
-				Detail: "prev_hash does not match the previous row: a row was deleted, reordered or rewritten"}
+		if i > 0 {
+			if e.PrevHash != prev {
+				return AuditVerify{OK: false, Entries: int64(len(entries)), FirstBrokenSeq: e.Seq,
+					Detail: "prev_hash does not match the previous row: a row was deleted, reordered or rewritten"}
+			}
+			// A gap in seq means a row was removed without leaving a hash
+			// mismatch (the classic "delete a middle row and relink" attempt).
+			// Rows without a sequence number (hand-built fixtures) are exempt.
+			if prevSeq > 0 && e.Seq > 0 && e.Seq != prevSeq+1 {
+				return AuditVerify{OK: false, Entries: int64(len(entries)), FirstBrokenSeq: e.Seq,
+					Detail: "sequence number jumps: a row was removed from the trail"}
+			}
 		}
 		if got := auditDigest(e); got != e.Hash {
 			return AuditVerify{OK: false, Entries: int64(len(entries)), FirstBrokenSeq: e.Seq,
 				Detail: "row content does not match its hash: the row was edited after the fact"}
 		}
 		prev = e.Hash
+		prevSeq = e.Seq
 	}
 	return AuditVerify{OK: true, Entries: int64(len(entries))}
 }

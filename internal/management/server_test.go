@@ -52,7 +52,7 @@ func validDocJSON(t *testing.T, name string) []byte {
 
 // seedValidatedPolicy stores a policy whose current version has a passing L4 record
 // and whose status is dry_run_ok, i.e. the only state an apply may start from.
-func seedValidatedPolicy(t *testing.T, st Store, name string) Policy {
+func seedValidatedPolicy(t *testing.T, st Store, name string, dryRunAgents ...string) Policy {
 	t.Helper()
 	ctx := context.Background()
 	p := seedPolicy(t, st, name)
@@ -63,6 +63,7 @@ func seedValidatedPolicy(t *testing.T, st Store, name string) Policy {
 	val := Validation{
 		Layers: []string{LayerL1, LayerL2, LayerL3, LayerL4}, OK: true,
 		Checksum: res.Checksum, Fingerprint: res.Fingerprint, RunAt: time.Now().UTC(),
+		Report: string(mustJSON(map[string]any{"dryRuns": seededDryRuns(dryRunAgents)})),
 	}
 	if err := st.RecordValidation(ctx, p.ID, p.Version, val); err != nil {
 		t.Fatalf("seed validated policy %q: record validation: %v", name, err)
@@ -235,7 +236,7 @@ func mustMap(t *testing.T, body map[string]any, key string) map[string]any {
 
 // seedVersion2 advances p to version 2 with a passing L4 record, which is the state
 // a second apply starts from.
-func seedVersion2(t *testing.T, st Store, p Policy) Policy {
+func seedVersion2(t *testing.T, st Store, p Policy, dryRunAgents ...string) Policy {
 	t.Helper()
 	ctx := context.Background()
 	next := p
@@ -252,6 +253,7 @@ func seedVersion2(t *testing.T, st Store, p Policy) Policy {
 	val := Validation{
 		Layers: []string{LayerL1, LayerL2, LayerL3, LayerL4}, OK: true,
 		Checksum: res.Checksum, Fingerprint: res.Fingerprint, RunAt: time.Now().UTC(),
+		Report: string(mustJSON(map[string]any{"dryRuns": seededDryRuns(dryRunAgents)})),
 	}
 	if err := st.RecordValidation(ctx, next.ID, 2, val); err != nil {
 		t.Fatalf("seed v2: record validation: %v", err)
@@ -434,9 +436,10 @@ func TestHTTPPolicyLifecycle(t *testing.T) {
 // fakeApplier stands in for platform.Engine: the management plane only ever sees
 // Applier, so a test can drive every branch without a data plane.
 type fakeApplier struct {
-	res       platform.ApplyResult
-	applyErr  error
-	rollbacks []string
+	res         platform.ApplyResult
+	applyErr    error
+	rollbackErr error
+	rollbacks   []string
 }
 
 func (f *fakeApplier) Apply(ctx context.Context, p platform.CompiledPolicy) (platform.ApplyResult, error) {
@@ -445,7 +448,7 @@ func (f *fakeApplier) Apply(ctx context.Context, p platform.CompiledPolicy) (pla
 
 func (f *fakeApplier) Rollback(ctx context.Context, version string) error {
 	f.rollbacks = append(f.rollbacks, version)
-	return nil
+	return f.rollbackErr
 }
 
 // fakeFactory hands out one applier per agent id.
@@ -476,6 +479,17 @@ func appliedOK(ticket string) platform.ApplyResult {
 	}
 }
 
+// seededDryRuns renders the L4 payload handleDryRun would have stored for the
+// named agents: one passing report each. Apply refuses an agent that is not in
+// this set, so a seed that claims a passing dry-run must claim real coverage.
+func seededDryRuns(ids []string) []DryRunReport {
+	out := make([]DryRunReport, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, DryRunReport{AgentID: id, OK: true, Output: "seeded dry-run", CheckedAt: time.Now().UTC()})
+	}
+	return out
+}
+
 // seedAgent enrolls one agent with a fresh heartbeat unless it is offline.
 func seedAgent(t *testing.T, env *testEnv, id string, os platform.Target, status AgentStatus, applied int) Agent {
 	t.Helper()
@@ -494,7 +508,7 @@ func seedAgent(t *testing.T, env *testEnv, id string, os platform.Target, status
 
 func TestHTTPApplyRefusesOfflineAgent(t *testing.T) {
 	env := newTestEnv(t, nil)
-	pol := seedValidatedPolicy(t, env.store, "web-tier")
+	pol := seedValidatedPolicy(t, env.store, "web-tier", "agt_off")
 	seedAgent(t, env, "agt_off", platform.TargetLinux, AgentOffline, 0)
 	admin := env.token("admin")
 
@@ -522,7 +536,7 @@ func TestHTTPApplyRefusesOfflineAgent(t *testing.T) {
 
 func TestHTTPApplyStaleVersion(t *testing.T) {
 	env := newTestEnv(t, nil)
-	pol := seedValidatedPolicy(t, env.store, "web-tier")
+	pol := seedValidatedPolicy(t, env.store, "web-tier", "agt_1")
 	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
 	admin := env.token("admin")
 
@@ -538,7 +552,7 @@ func TestHTTPApplyStaleVersion(t *testing.T) {
 
 func TestHTTPApplySucceeds(t *testing.T) {
 	env := newTestEnv(t, nil)
-	pol := seedValidatedPolicy(t, env.store, "web-tier")
+	pol := seedValidatedPolicy(t, env.store, "web-tier", "agt_1")
 	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
 	ap := &fakeApplier{res: appliedOK("tkt_1")}
 	env.srv.appliers = fakeFactory{byAgent: map[string]*fakeApplier{"agt_1": ap}}
@@ -607,7 +621,7 @@ func TestHTTPApplySucceeds(t *testing.T) {
 func twoAgentEnv(t *testing.T, tweak func(*Config)) (*testEnv, Policy, *fakeApplier, *fakeApplier) {
 	t.Helper()
 	env := newTestEnv(t, tweak)
-	pol := seedVersion2(t, env.store, seedValidatedPolicy(t, env.store, "web-tier"))
+	pol := seedVersion2(t, env.store, seedValidatedPolicy(t, env.store, "web-tier", "agt_1", "agt_2"), "agt_1", "agt_2")
 	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 1)
 	seedAgent(t, env, "agt_2", platform.TargetWindows, AgentOnline, 1)
 	okApplier := &fakeApplier{res: appliedOK("tkt_1")}

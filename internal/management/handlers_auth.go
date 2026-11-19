@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -75,6 +76,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, unauthenticated("invalid credentials"))
 		return
 	}
+	if ok, wait := s.loginGuard.allow(req.Username); !ok {
+		secs := int((wait + time.Second - 1) / time.Second)
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		s.auditLogin(r, req.Username, OutcomeDenied, "locked out after repeated failures")
+		writeError(w, rateLimited("too many failed sign-in attempts for this account; retry in %ds", secs))
+		return
+	}
 
 	user, err := s.store.UserByUsername(r.Context(), req.Username)
 	if err != nil {
@@ -82,6 +93,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			// Burn the same PBKDF2 work an existing account would cost, so login
 			// latency does not reveal which usernames exist.
 			_, _ = VerifyPassword(timingEqualizer, req.Password)
+			s.loginGuard.fail(req.Username)
 			s.auditLogin(r, req.Username, OutcomeFailed, "unknown username")
 			writeError(w, unauthenticated("invalid credentials"))
 			return
@@ -97,11 +109,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// loudly, but still answer with the generic credential error.
 		s.log.ErrorContext(r.Context(), "management: stored password hash is malformed",
 			"user", user.ID, "error", err)
+		s.loginGuard.fail(req.Username)
 		s.auditLogin(r, req.Username, OutcomeFailed, "malformed password hash")
 		writeError(w, unauthenticated("invalid credentials"))
 		return
 	}
 	if !ok {
+		s.loginGuard.fail(req.Username)
 		s.auditLogin(r, req.Username, OutcomeFailed, "wrong password")
 		writeError(w, unauthenticated("invalid credentials"))
 		return
@@ -109,11 +123,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	if user.MFAEnabled {
 		if err := s.verifyMFA(r, user, req.MFACode); err != nil {
+			s.loginGuard.fail(req.Username)
 			s.auditLogin(r, req.Username, OutcomeFailed, "mfa refused: "+err.Error())
 			writeError(w, err)
 			return
 		}
 	}
+
+	s.loginGuard.reset(req.Username)
 
 	token, err := newSessionToken()
 	if err != nil {
