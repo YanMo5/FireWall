@@ -329,3 +329,25 @@ func TestRenderCarriesTheAntiAbuseBaseline(t *testing.T) {
 		t.Fatal("the new-connection ceiling must only exist on input")
 	}
 }
+
+// TestRenderCapsNewConnectionsPerSource pins the per-source ceiling: it uses a
+// meter keyed on ip saddr, it only guards the input chain, and its budget is high
+// enough that a normal client is never affected.
+func TestRenderCapsNewConnectionsPerSource(t *testing.T) {
+	script, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	input := chainBody(t, script, "input")
+	if !strings.Contains(input, "meter cg_src { ip saddr limit rate over 50/second burst 100 packets } drop") {
+		t.Fatalf("input chain is missing the per-source ceiling:\n%s", input)
+	}
+	if strings.Contains(chainBody(t, script, "output"), "cg_src") {
+		t.Fatal("the per-source ceiling must only exist on input")
+	}
+	// The ceiling must not be reachable before the stateful shortcut, or every
+	// established connection would be counted as a new one.
+	if strings.Index(input, "ct state established,related accept") > strings.Index(input, "cg_src") {
+		t.Fatal("the per-source meter must sit after the established shortcut")
+	}
+}

@@ -108,6 +108,12 @@ func Render(p platform.CompiledPolicy) (string, error) {
 		b.WriteString("\t\tct state invalid drop comment \"cg:invalid\"\n")
 		if chain.name == "input" {
 			b.WriteString("\t\ttcp flags & (fin|syn|rst|ack) == syn ct state new limit rate over 200/second burst 400 packets drop comment \"cg:syn-flood\"\n")
+			// Per-source ceiling: one peer cannot open an unbounded number of new
+			// connections per second. This is what stops a single host from turning
+			// credential spraying or port scanning into a self-inflicted connection
+			// table exhaustion. The budget is deliberately generous (50/s) so normal
+			// clients, package mirrors and load generators are unaffected.
+			b.WriteString("\t\tct state new meter cg_src { ip saddr limit rate over 50/second burst 100 packets } drop comment \"cg:src-flood\"\n")
 		}
 		for _, r := range p.Rules {
 			if r.Direction != "both" && r.Direction != chain.direction {
