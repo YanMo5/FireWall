@@ -145,6 +145,7 @@
 | `internal/management/store_contract_test.go` | 后端无关的 Store 契约测试（内存 / 文件各跑一遍） | 新后端必须加一行进 backends 并通过，否则不许合并 |
 | `internal/management/filestore_store.go` | 单机持久化 Store：每次写成功后原子落盘 | 先改内存再落盘；落盘失败必须报错，不能假装成功 |
 | `internal/management/filestore.go` | 状态快照：原子落盘（temp+fsync+rename）与加载时链校验 | 快照损坏/截断必须拒绝加载，不能静默变成空库 |
+| `internal/management/hardening.go` | 主机级加固档：默认全开、校验、可关闭项清单 | 关闭任何一项都必须留痕；默认值即安全基线 |
 | `internal/management/handlers_users.go` | 身份面：用户 CRUD、禁用、吊销会话 | 改角色/禁用会吊销会话；最后一个管理员不可删除或降级 |
 | `internal/management/metrics.go` | `GET /api/v1/metrics`（Prometheus）、`/healthz`、`/readyz` | 指标与姿态共用 `buildPosture`，两者不允许给出不同结论 |
 | `internal/management/traffic_overview.go` | 流量总览聚合接口 | 采样是累计值，聚合要带时间窗 |
