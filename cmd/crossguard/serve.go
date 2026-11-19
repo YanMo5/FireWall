@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -68,7 +69,10 @@ type serveOptions struct {
 	procNetDev string
 	// nftPath overrides the nftables binary (distros disagree on /usr/sbin vs
 	// /sbin; containers and tests may not have it in the default location).
-	nftPath    string
+	nftPath string
+	// dataDir makes the store durable: <dataDir>/store.json is loaded at start-up
+	// and republished after every mutation.
+	dataDir    string
 	sessionTTL time.Duration
 	logger     *slog.Logger
 	// listener is injected by tests (and by socket activation); nil means bind addr.
@@ -130,6 +134,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		"per-interface counter source for -local-agent (default /proc/net/dev)")
 	fs.StringVar(&opts.nftPath, "nft-path", "",
 		"nftables binary used by -local-agent (default /usr/sbin/nft)")
+	fs.StringVar(&opts.dataDir, "data-dir", "",
+		"durable state directory (users, policies, audit chain); empty keeps the in-memory store")
 	fs.StringVar(&opts.adminUser, "admin-user", "", "username of the administrator created at first start")
 	password := fs.String("admin-password", "", "bootstrap administrator password (prefer "+adminPasswordEnv+")")
 	fs.StringVar(&opts.probeURL, "probe-url", "",
@@ -171,6 +177,16 @@ func serve(ctx context.Context, opts serveOptions) error {
 	}
 
 	store := management.NewMemoryStore(nil)
+	var storePort management.Store = store
+	if opts.dataDir != "" {
+		durable, ferr := management.OpenFileStore(filepath.Join(opts.dataDir, "store.json"), nil)
+		if ferr != nil {
+			return ferr
+		}
+		store = durable.MemoryStore
+		storePort = durable
+		log.Info("durable store opened", "path", durable.Path())
+	}
 	admin, err := bootstrapAdmin(ctx, store, opts.adminUser, opts.adminPassword, time.Now)
 	if err != nil {
 		return err
@@ -181,7 +197,7 @@ func serve(ctx context.Context, opts serveOptions) error {
 		return err
 	}
 	cfg := management.Config{
-		Store:        store,
+		Store:        storePort,
 		Planes:       noAgentTransport{},
 		Probe:        probe,
 		ProbeTimeout: opts.probeTimeout,
