@@ -62,6 +62,10 @@ func (s *Server) routeTable() []route {
 		{"DELETE /api/v1/users/{id}", routeMeta{perm: PermUserManage, action: ActionUserDelete, resourceType: "user"}, s.handleDeleteUser},
 		{"POST /api/v1/users/{id}/revoke-sessions", routeMeta{perm: PermUserManage, action: ActionUserRevoke, resourceType: "user"}, s.handleRevokeUserSessions},
 
+		// Hardening profile: the protections the console can switch on and off.
+		{"GET /api/v1/hardening", routeMeta{perm: PermUserManage, resourceType: "hardening"}, s.handleGetHardening},
+		{"PUT /api/v1/hardening", routeMeta{perm: PermUserManage, selfAudited: true, action: "hardening.update", resourceType: "hardening"}, s.handlePutHardening},
+
 		// Observability.
 		{"GET /api/v1/traffic", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handleTrafficOverview},
 		{"GET /api/v1/posture", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handlePosture},

@@ -18,6 +18,7 @@ const state = {
   timer: null,
   postureTimer: null,
   posture: null,
+  hardening: null,
   prevPosture: null,
   prevTraffic: null,
   events: [],
@@ -109,6 +110,7 @@ function startPolling() {
   stopPolling();
   poll();
   pollPosture();
+  pollHardening();
   state.timer = setInterval(poll, POLL_MS);
   state.postureTimer = setInterval(pollPosture, POSTURE_MS);
 }
@@ -352,6 +354,60 @@ function alertHint(text) {
   s.className = 'hint';
   s.textContent = text;
   return s;
+}
+
+function swRow(id, title, sub, on, onToggle) {
+  const row = document.createElement('div');
+  row.className = 'sw ' + (on ? 'on' : 'off');
+  const t = document.createElement('div');
+  t.className = 't';
+  const b = document.createElement('b');
+  b.textContent = title;
+  const s = document.createElement('small');
+  s.textContent = sub;
+  t.appendChild(b); t.appendChild(s);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = on ? '已开启' : '已关闭';
+  btn.addEventListener('click', onToggle);
+  row.appendChild(t); row.appendChild(btn);
+  return row;
+}
+
+// renderSwitches paints the four protection switches. Turning one off asks for
+// confirmation in the label, because that is a weakening decision, not a setting.
+function renderSwitches(h) {
+  const box = $('switches');
+  while (box.firstChild) box.removeChild(box.firstChild);
+  if (!h) { const s = document.createElement('span'); s.className='hint'; s.textContent='无法读取防护档'; box.appendChild(s); return; }
+  box.appendChild(swRow('invalid', '非法状态丢弃', 'ct state invalid drop', h.invalidDrop, function () { toggleHardening('invalid', !h.invalidDrop); }));
+  box.appendChild(swRow('syn', 'SYN 速率上限', '全局 ' + (h.synRatePerSecond || 0) + '/s，突发 ' + (h.synBurst || 0), h.synRatePerSecond > 0, function () { toggleHardening('syn', !(h.synRatePerSecond > 0)); }));
+  box.appendChild(swRow('src', '按源新建速率', (h.sourceRatePerSecond || 0) + '/s 每源，突发 ' + (h.sourceBurst || 0), h.sourceRatePerSecond > 0, function () { toggleHardening('src', !(h.sourceRatePerSecond > 0)); }));
+  box.appendChild(swRow('conn', '按源并发上限', (h.sourceMaxConns || 0) + ' 条每源', h.sourceMaxConns > 0, function () { toggleHardening('conn', !(h.sourceMaxConns > 0)); }));
+}
+
+async function pollHardening() {
+  let r;
+  try { r = await api('/api/v1/hardening'); } catch (e) { return; }
+  if (r.status === 200) { state.hardening = r.body; renderSwitches(r.body); }
+}
+
+async function toggleHardening(field, on) {
+  const h = Object.assign({}, state.hardening);
+  if (field === 'invalid') h.invalidDrop = on;
+  if (field === 'syn') { h.synRatePerSecond = on ? 200 : 0; h.synBurst = on ? 400 : 0; }
+  if (field === 'src') { h.sourceRatePerSecond = on ? 50 : 0; h.sourceBurst = on ? 100 : 0; }
+  if (field === 'conn') h.sourceMaxConns = on ? 200 : 0;
+  const headers = { 'Content-Type': 'application/json' };
+  if (state.session && state.session.csrfToken) headers['X-CSRF-Token'] = state.session.csrfToken;
+  const r = await api('/api/v1/hardening', { method: 'PUT', headers: headers, body: JSON.stringify(h) });
+  if (r.status === 200) {
+    state.hardening = r.body;
+    renderSwitches(r.body);
+    pollPosture();
+  } else {
+    setBanner(errorText(r, '修改防护档失败'));
+  }
 }
 
 function renderControls(posture, errText) {

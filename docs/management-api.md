@@ -117,6 +117,7 @@ TLS 下限由 `management.TLSConfig()` 统一给出（TLS 1.3，`h2`/`http/1.1`�
 | `PATCH` | `/api/v1/users/{id}` | `user:manage` | `user.update` | 改角色/禁用；角色变更与禁用会同时吊销该账户全部会话 |
 | `DELETE` | `/api/v1/users/{id}` | `user:manage` | `user.delete` | 删除账户；拒绝删除自己与最后一个管理员 |
 | `POST` | `/api/v1/users/{id}/revoke-sessions` | `user:manage` | `user.revoke_sessions` | 吊销该账户全部会话，返回吊销数量 |
+| `GET`/`PUT` | `/api/v1/hardening` | `user:manage` | `hardening.update` | 主机级防护档：四项抗滥用开关；关闭项写入审计（`disabled` 清单） |
 | `GET` | `/api/v1/agents` | `agent:read` | - | Agent 清单与心跳状态 |
 | `GET` | `/api/v1/agents/{id}/stats` | `agent:read` | - | 运行时计数（未接线时 `503 not_configured`） |
 | `GET` | `/api/v1/agents/{id}/traffic` | `agent:read` | - | 流量采样：接口字节/包速率 + 规则命中数；未接线时 `503 not_configured` |
