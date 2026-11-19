@@ -1,0 +1,36 @@
+[Unit]
+Description=CrossGuard management plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crossguard
+Group=crossguard
+# Only the capability needed to read/write nftables; nothing else.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+# Runtime state lives in StateDirectory; the rest of the filesystem is read-only.
+StateDirectory=crossguard
+StateDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+ExecStart=/usr/local/bin/crossguard serve -addr 0.0.0.0:8443 -tls-cert /etc/crossguard/tls/cert.pem -tls-key /etc/crossguard/tls/key.pem -probe-url https://control.example/healthz -data-dir /var/lib/crossguard
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

@@ -139,6 +139,8 @@
 | `internal/management/validate.go` | 下发前门禁 `runGates`（schema/语义/编译/矩阵）与规范化 JSON | 门禁只放行"编译与矩阵都 OK"的策略 |
 | `internal/management/errors.go` | 统一错误码与响应形状 | 错误码是 API 契约，CLI 与测试都按码断言 |
 | `internal/management/posture.go` | `GET /agents/{id}/posture`：健康与姿态汇总 | 它跑的是真实健康检查，别在测试里期待"总是绿" |
+| `packaging/crossguard.service` | systemd 单元：非 root、能力集最小、只读根文件系统、syscall 白名单 | 改动必须仍通过 `TestSystemdUnitIsLockedDown` |
+| `internal/archtest/hardening_test.go` | 静态证明：每个 ApplyPolicy 首句必须是票据门禁；单元文件必须保持加固 | 不满足即构建失败 |
 | `internal/management/store_contract_test.go` | 后端无关的 Store 契约测试（内存 / 文件各跑一遍） | 新后端必须加一行进 backends 并通过，否则不许合并 |
 | `internal/management/filestore_store.go` | 单机持久化 Store：每次写成功后原子落盘 | 先改内存再落盘；落盘失败必须报错，不能假装成功 |
 | `internal/management/filestore.go` | 状态快照：原子落盘（temp+fsync+rename）与加载时链校验 | 快照损坏/截断必须拒绝加载，不能静默变成空库 |
