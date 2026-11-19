@@ -329,6 +329,32 @@ func (s *Server) controls(p Posture) []Control {
 		Detail: fmt.Sprintf("L1-L4 全链路；已应用 %d、已回滚 %d、草稿 %d、中止 %d",
 			p.Policies.Applied, p.Policies.RolledBack, p.Policies.Draft, p.Policies.Aborted)})
 
+	// Rendered into every Linux ruleset, unconditionally. It is a platform baseline
+	// rather than a policy knob, so the board reports it as a property of the data
+	// plane and says how many hosts are actually enforcing it.
+	reporting := 0
+	for _, a := range p.Agents {
+		if a.Policy.State == StateOK {
+			reporting++
+		}
+	}
+	abuse := Control{ID: "dataplane-abuse", Name: "数据面抗滥用",
+		Detail: "内置：invalid 状态丢弃 / SYN 200每秒 / 按源新建 50每秒（meter）"}
+	if reporting > 0 {
+		abuse.State = StateOK
+		abuse.Detail += fmt.Sprintf("；当前 %d 台在强制", reporting)
+	} else {
+		abuse.State = StateIdle
+		abuse.Detail += "；当前没有主机上报，未在任何主机上生效"
+	}
+	out = append(out, abuse)
+
+	// Delivery-time hardening lives in the packaged systemd unit, not in the
+	// process. The check is static by nature: it answers "is this a hardened
+	// installation" only when the operator tells us the unit is in use.
+	out = append(out, Control{ID: "delivery-hardening", Name: "运行期最小权限", State: StateIdle,
+		Detail: "packaging/crossguard.service：非 root、仅 CAP_NET_ADMIN/CAP_NET_RAW、只读根、syscall 白名单（由安装方式决定）"})
+
 	out = append(out, rollbackControl(p.Agents))
 	out = append(out, driftControl(p.Agents))
 	return out

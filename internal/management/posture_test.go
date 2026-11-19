@@ -156,3 +156,29 @@ func TestPostureOfflineAgentIsExplicit(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+// TestPostureShowsPlatformBaselines pins that the protections which are not policy
+// knobs still appear on the board: an operator must be able to see that anti-abuse
+// and delivery hardening exist, and whether any host is enforcing them.
+func TestPostureShowsPlatformBaselines(t *testing.T) {
+	env := postureEnv(t, &fakePlane{armErr: platform.ErrRollbackNotArmed, stats: platform.Stats{PolicyName: "web", Version: 1, RulesLoaded: 1}})
+	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
+	admin := env.token("admin")
+	_, body := env.call(http.MethodGet, "/api/v1/posture", nil, admin)
+
+	if c := controlByID(t, body, "dataplane-abuse"); c["state"] != StateOK {
+		t.Fatalf("anti-abuse should be ok while a host reports: %v", c)
+	}
+	if c := controlByID(t, body, "delivery-hardening"); c["state"] == "" {
+		t.Fatalf("delivery hardening is missing: %v", c)
+	}
+
+	// With no reporting host the baseline is idle, not green: nothing is enforcing
+	// it yet.
+	empty := postureEnv(t, &fakePlane{})
+	admin2 := empty.token("admin")
+	_, body2 := empty.call(http.MethodGet, "/api/v1/posture", nil, admin2)
+	if c := controlByID(t, body2, "dataplane-abuse"); c["state"] != StateIdle {
+		t.Fatalf("anti-abuse without hosts should be idle: %v", c)
+	}
+}
