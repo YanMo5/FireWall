@@ -351,3 +351,23 @@ func TestRenderCapsNewConnectionsPerSource(t *testing.T) {
 		t.Fatal("the per-source meter must sit after the established shortcut")
 	}
 }
+
+// TestRenderCapsConcurrentConnectionsPerSource pins the per-source concurrency
+// ceiling: keyed on ip saddr, input-only, and after the stateful shortcut so
+// established connections are never counted twice.
+func TestRenderCapsConcurrentConnectionsPerSource(t *testing.T) {
+	script, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	input := chainBody(t, script, "input")
+	if !strings.Contains(input, "meter cg_conn { ip saddr ct count over 200 } drop") {
+		t.Fatalf("input chain is missing the per-source connection ceiling:\n%s", input)
+	}
+	if strings.Contains(chainBody(t, script, "output"), "cg_conn") {
+		t.Fatal("the connection ceiling must only exist on input")
+	}
+	if strings.Index(input, "ct state established,related accept") > strings.Index(input, "cg_conn") {
+		t.Fatal("the connection ceiling must sit after the established shortcut")
+	}
+}

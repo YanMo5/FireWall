@@ -114,6 +114,12 @@ func Render(p platform.CompiledPolicy) (string, error) {
 			// table exhaustion. The budget is deliberately generous (50/s) so normal
 			// clients, package mirrors and load generators are unaffected.
 			b.WriteString("\t\tct state new meter cg_src { ip saddr limit rate over 50/second burst 100 packets } drop comment \"cg:src-flood\"\n")
+			// Concurrent-connection ceiling per source. The rate limit above bounds
+			// how fast a peer can open connections; this bounds how many it can hold
+			// open at once, which is the dimension a slow-read / slowloris client
+			// abuses. 200 is generous for a real client and still far below what a
+			// connection-table exhaustion needs.
+			b.WriteString("\t\tct state new meter cg_conn { ip saddr ct count over 200 } drop comment \"cg:src-conn-limit\"\n")
 		}
 		for _, r := range p.Rules {
 			if r.Direction != "both" && r.Direction != chain.direction {
