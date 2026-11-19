@@ -119,5 +119,10 @@
   数据每 2 秒刷新；速率由各 agent 对自己的两次采样做差分。缺样本显示为「—」，不是 0。
 </footer>
 <div id="toast" class="toast hidden"></div>
+<div id="scrim" class="scrim" hidden onclick="closeDetail()"></div>
+<aside id="drawer" class="drawer" hidden>
+  <div class="drawer-head"><h3 id="drawerTitle">详情</h3><button type="button" onclick="closeDetail()">关闭</button></div>
+  <div id="drawerBody" class="drawer-body"></div>
+</aside>
 </body>
 </html>

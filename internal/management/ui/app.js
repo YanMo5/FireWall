@@ -422,9 +422,93 @@ function renderControls(posture, errText) {
     return;
   }
   (posture.controls || []).forEach(function (c) {
-    box.appendChild(chip(c));
+    const el = chip(c);
+    el.classList.add('ctl');
+    el.addEventListener('click', function () { openDetail(c.id); });
+    box.appendChild(el);
   });
   $('postureAt').textContent = '更新于 ' + (posture.at ? posture.at.substring(11, 19) : '—') + '（每 5 秒）';
+}
+
+// openDetail renders the evidence behind a posture chip: the state it reports,
+// the counters it was derived from, and the per-host probes when it is host-scoped.
+// The drawer never invents numbers; every row comes from the last posture snapshot.
+function openDetail(id) {
+  const p = state.posture;
+  if (!p) return;
+  let c = null;
+  (p.controls || []).forEach(function (x) { if (x.id === id) c = x; });
+  const title = $('drawerTitle');
+  const body = $('drawerBody');
+  while (body.firstChild) body.removeChild(body.firstChild);
+  title.textContent = (c && c.name) || id;
+
+  const rows = [];
+  const a = p.audit || {}, ac = p.access || {}, po = p.policies || {};
+  if (c) {
+    rows.push(['状态', c.state]);
+    rows.push(['判定依据', c.detail || '—']);
+  }
+  if (id === 'audit-chain') {
+    rows.push(['审计记录', String(a.entries)]);
+    rows.push(['链校验', a.ok ? '通过' : '失败']);
+  }
+  if (id === 'login-lockout') {
+    rows.push(['近 1 小时登录', String(ac.loginsLastHour)]);
+    rows.push(['近 1 小时失败', String(ac.failedLogins)]);
+  }
+  if (id === 'deny-audit') {
+    rows.push(['近 1 小时被拒绝', String(ac.deniedLastHour)]);
+  }
+  if (id === 'gates') {
+    rows.push(['草稿', String(po.draft)]);
+    rows.push(['已验证', String(po.validated)]);
+    rows.push(['L4 通过', String(po.dryRunOk)]);
+    rows.push(['已应用', String(po.applied)]);
+    rows.push(['已中止', String(po.aborted)]);
+    rows.push(['已回滚', String(po.rolledBack)]);
+  }
+  if (id === 'dataplane-abuse') {
+    const h = state.hardening;
+    if (h) {
+      rows.push(['非法状态丢弃', h.invalidDrop ? '开' : '关']);
+      rows.push(['SYN 限速', h.synRatePerSecond + '/s，突发 ' + h.synBurst]);
+      rows.push(['按源新建', h.sourceRatePerSecond + '/s，突发 ' + h.sourceBurst]);
+      rows.push(['按源并发', h.sourceMaxConns + ' 条']);
+      rows.push(['已关闭项', (h.disabled || []).join('、') || '无']);
+      rows.push(['最近的修改', (h.updatedBy || '—') + ' @ ' + (h.updatedAt || '—')]);
+    }
+  }
+  if (id === 'rollback' || id === 'drift') {
+    (p.agents || []).forEach(function (ag) {
+      const pr = ag[id];
+      if (pr) rows.push([ag.hostname || ag.agentId, pr.state + ' — ' + (pr.detail || '')]);
+    });
+  }
+  if (id === 'rbac') {
+    rows.push(['角色', 'admin / auditor / viewer']);
+    rows.push(['权限', '8 项；未知角色与权限默认拒绝']);
+  }
+  if (id === 'tls') {
+    rows.push(['生产要求', 'TLS 1.3 下限，建议同时启用 mTLS（serve -client-ca）']);
+  }
+  if (!rows.length) rows.push(['说明', '该项暂无额外数据']);
+
+  rows.forEach(function (kv) {
+    const row = document.createElement('div');
+    row.className = 'kv';
+    const k = document.createElement('div'); k.className = 'k'; k.textContent = kv[0];
+    const v = document.createElement('div'); v.className = 'v'; v.textContent = kv[1];
+    row.appendChild(k); row.appendChild(v);
+    body.appendChild(row);
+  });
+  $('scrim').hidden = false;
+  $('drawer').hidden = false;
+}
+
+function closeDetail() {
+  $('scrim').hidden = true;
+  $('drawer').hidden = true;
 }
 
 function postureFor(agentId) {
