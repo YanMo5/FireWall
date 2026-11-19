@@ -3,6 +3,7 @@ package linuxagent
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,20 +17,37 @@ import (
 // immediately before the load: between step 3 and step 4 an operator (or a
 // systemd restart) can stop the unit, and loading then would be an unprotected
 // change.
+//
+// The file on disk is re-derived from the policy and compared byte for byte:
+// whatever passed the syntax check in step 1 has to be exactly what the kernel is
+// asked to load now.
 func (n *NftPlane) ApplyPolicy(ctx context.Context, t platform.SafetyTicket, p platform.CompiledPolicy) error {
+	// The ticket gate comes first: a forged or replayed ticket must not run a
+	// single command, so nothing may happen before it is consumed.
 	if err := platform.RequireArmedTicket(t, p); err != nil {
 		return err
 	}
-	sess, ok := n.view()
-	if !ok {
+
+	// A load and an operator rollback must never interleave: both rewrite the
+	// live ruleset, and only one of them may decide what is running.
+	n.runtimeMu.Lock()
+	defer n.runtimeMu.Unlock()
+
+	n.mu.Lock()
+	sess := n.pending
+	if sess == nil {
+		n.mu.Unlock()
 		return refuse(CodeNotArmed, ErrNotArmed, "no session for fingerprint %s", p.SemanticFingerprint)
 	}
-	if sess.fingerprint != p.SemanticFingerprint {
+	state, fp, candidate := sess.state, sess.fingerprint, sess.candidate
+	n.mu.Unlock()
+
+	if fp != p.SemanticFingerprint {
 		return refuse(CodeNotArmed, ErrNotArmed,
-			"session fingerprint %s does not match policy fingerprint %s", sess.fingerprint, p.SemanticFingerprint)
+			"session fingerprint %s does not match policy fingerprint %s", fp, p.SemanticFingerprint)
 	}
-	if sess.state != StateArmed {
-		return refuse(CodeNotArmed, ErrNotArmed, "session state is %q, want %q", sess.state, StateArmed)
+	if state != StateArmed {
+		return refuse(CodeNotArmed, ErrNotArmed, "session state is %q, want %q", state, StateArmed)
 	}
 
 	if active, err := n.timerActive(ctx); err != nil || !active {
@@ -37,14 +55,35 @@ func (n *NftPlane) ApplyPolicy(ctx context.Context, t platform.SafetyTicket, p p
 			"%s is not active immediately before the load (%v)", RollbackTimer, err)
 	}
 
-	if _, err := n.run(ctx, n.nft, "--file", sess.candidate); err != nil {
+	want, err := Render(p)
+	if err != nil {
+		return refuse(CodeLoadFailed, fmt.Errorf("linuxagent: render candidate: %w", err), "")
+	}
+	onDisk, err := os.ReadFile(candidate)
+	if err != nil {
+		return refuse(CodeLoadFailed, fmt.Errorf("linuxagent: read %s: %w", filepath.Base(candidate), err), "")
+	}
+	if string(onDisk) != want {
+		return refuse(CodeCandidateMismatch,
+			fmt.Errorf("linuxagent: %s changed after it was checked, refusing to load it", filepath.Base(candidate)), "")
+	}
+
+	if _, err := n.run(ctx, n.nft, "--file", candidate); err != nil {
 		return refuse(CodeLoadFailed, fmt.Errorf("linuxagent: loading candidate ruleset failed: %w", err), "")
 	}
 
 	n.mu.Lock()
-	if n.pending != nil {
-		n.pending.ticketID = t.ID
-		_ = n.pending.advance(StateLoaded)
+	if n.pending == nil {
+		n.mu.Unlock()
+		return refuse(CodeNotArmed, ErrNotArmed, "the session disappeared during the load")
+	}
+	// The ruleset is live from here on. Record that even if the state machine
+	// refuses the edge, so a later rollback still knows the candidate may be
+	// running.
+	n.pending.loaded = true
+	n.pending.ticketID = t.ID
+	if err := n.pending.advance(StateLoaded); err != nil {
+		n.pending.lastErr = "loaded but the session could not record it: " + err.Error()
 	}
 	n.last = platform.Stats{
 		PolicyName:    p.PolicyName,
@@ -60,17 +99,22 @@ func (n *NftPlane) ApplyPolicy(ctx context.Context, t platform.SafetyTicket, p p
 // engine additionally probes from outside the host (the authoritative check).
 // Success latches StateProbed, which is what authorises step 6.
 func (n *NftPlane) ProbeManagementReachability(ctx context.Context, t platform.SafetyTicket) error {
-	sess, ok := n.view()
-	if !ok {
+	n.mu.Lock()
+	sess := n.pending
+	if sess == nil {
+		n.mu.Unlock()
 		return refuse(CodeProbeOutOfOrder, ErrProbeOutOfOrder, "no session in flight")
 	}
-	if sess.state != StateLoaded {
+	state, fp := sess.state, sess.fingerprint
+	n.mu.Unlock()
+
+	if state != StateLoaded {
 		return refuse(CodeProbeOutOfOrder, ErrProbeOutOfOrder,
-			"session state is %q, want %q", sess.state, StateLoaded)
+			"session state is %q, want %q", state, StateLoaded)
 	}
-	if t.Fingerprint != "" && t.Fingerprint != sess.fingerprint {
+	if t.Fingerprint != "" && t.Fingerprint != fp {
 		return refuse(CodeProbeOutOfOrder, ErrProbeOutOfOrder,
-			"ticket fingerprint %s does not match session %s", t.Fingerprint, sess.fingerprint)
+			"ticket fingerprint %s does not match session %s", t.Fingerprint, fp)
 	}
 	if n.probe == nil {
 		return fmt.Errorf("linuxagent: no management probe configured; refusing to declare the apply safe")
@@ -78,12 +122,16 @@ func (n *NftPlane) ProbeManagementReachability(ctx context.Context, t platform.S
 	if err := n.probe(ctx); err != nil {
 		return fmt.Errorf("linuxagent: management channel unreachable after apply: %w", err)
 	}
+
 	n.mu.Lock()
-	if n.pending != nil {
-		n.pending.probedAt = n.clock()
-		_ = n.pending.advance(StateProbed)
+	defer n.mu.Unlock()
+	if n.pending == nil {
+		return refuse(CodeProbeOutOfOrder, ErrProbeOutOfOrder, "the session disappeared during the probe")
 	}
-	n.mu.Unlock()
+	n.pending.probedAt = n.clock()
+	if err := n.pending.advance(StateProbed); err != nil {
+		return refuse(CodeProbeOutOfOrder, ErrProbeOutOfOrder, "probe succeeded but the session cannot record it: %v", err)
+	}
 	return nil
 }
 
@@ -91,20 +139,28 @@ func (n *NftPlane) ProbeManagementReachability(ctx context.Context, t platform.S
 // reachable. It refuses unless the probe latched StateProbed, so calling it
 // straight after ApplyPolicy is a code-level error, not a judgment call.
 func (n *NftPlane) ConfirmApply(ctx context.Context, t platform.SafetyTicket) error {
-	sess, ok := n.view()
-	if !ok {
+	n.mu.Lock()
+	sess := n.pending
+	if sess == nil {
+		n.mu.Unlock()
 		return refuse(CodeNoSession, ErrNoSession, "confirm for ticket %q", t.ID)
 	}
-	if sess.state != StateProbed {
+	state, ticketID := sess.state, sess.ticketID
+	n.mu.Unlock()
+
+	if state != StateProbed {
 		return refuse(CodeConfirmBeforeProbe, ErrConfirmBeforeProbe,
-			"session state is %q, want %q", sess.state, StateProbed)
+			"session state is %q, want %q", state, StateProbed)
 	}
-	if sess.ticketID == "" || sess.ticketID != t.ID {
+	if ticketID == "" || ticketID != t.ID {
 		return refuse(CodeNoSession, ErrNoSession,
-			"confirm for unknown ticket %q (session ticket %q)", t.ID, sess.ticketID)
+			"confirm for unknown ticket %q (session ticket %q)", t.ID, ticketID)
 	}
 
-	if err := n.disarmTimer(ctx); err != nil {
+	n.runtimeMu.Lock()
+	err := n.disarmTimer(ctx)
+	n.runtimeMu.Unlock()
+	if err != nil {
 		return refuse(CodeDisarmFailed, platform.ErrRollbackNotArmed,
 			"stopping %s failed: %v", RollbackTimer, err)
 	}
@@ -116,29 +172,47 @@ func (n *NftPlane) ConfirmApply(ctx context.Context, t platform.SafetyTicket) er
 	}
 
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.pending != nil {
-		_ = n.pending.advance(StateConfirmed)
+		n.pending.timerArmed = false
+		if err := n.pending.advance(StateConfirmed); err != nil {
+			n.pending.lastErr = "confirmed but the session could not record it: " + err.Error()
+		}
 	}
-	n.mu.Unlock()
 	return nil
 }
 
 // AbortApply deliberately keeps the rollback armed. Stopping the timer here
 // would delete the only automatic path back to a manageable host.
+//
+// It is bound to the ticket it was called with: an abort that belongs to another
+// apply must not decide the fate of this one's session.
 func (n *NftPlane) AbortApply(ctx context.Context, t platform.SafetyTicket, cause error) error {
 	n.mu.Lock()
 	sess := n.pending
-	if sess != nil {
-		if cause != nil {
-			sess.lastErr = cause.Error()
-		}
-		_ = sess.advance(StateAborted)
+	if sess == nil {
+		n.mu.Unlock()
+		return refuse(CodeNoSession, ErrNoSession, "abort for ticket %q", t.ID)
+	}
+	// Before the load the session has no ticket id yet (the apply never named
+	// itself), so only a session that already recorded a different one is a
+	// mismatch.
+	if sess.ticketID != "" && sess.ticketID != t.ID {
+		n.mu.Unlock()
+		return refuse(CodeNoSession, ErrNoSession,
+			"abort for ticket %q, but the in-flight session belongs to ticket %q", t.ID, sess.ticketID)
+	}
+	if cause != nil {
+		sess.lastErr = cause.Error()
+	}
+	if err := sess.advance(StateAborted); err != nil {
+		sess.lastErr = "aborted but the session could not record it: " + err.Error()
 	}
 	n.mu.Unlock()
-	if sess == nil {
-		return refuse(CodeNoSession, ErrNoSession, "abort for unknown ticket %q", t.ID)
-	}
+
 	if n.immediateRestore {
+		n.runtimeMu.Lock()
+		defer n.runtimeMu.Unlock()
 		if _, err := n.run(ctx, n.systemctl, "start", RollbackService); err != nil {
 			return fmt.Errorf("linuxagent: immediate restore failed (timer remains armed): %w", err)
 		}
@@ -151,15 +225,20 @@ func (n *NftPlane) AbortApply(ctx context.Context, t platform.SafetyTicket, caus
 // apply. It proves three things: the timer is active, the restore file is still
 // loadable, and the session has not already been disarmed.
 func (n *NftPlane) ValidateRollbackArmability(ctx context.Context) error {
-	sess, ok := n.view()
-	if !ok {
+	n.mu.Lock()
+	sess := n.pending
+	if sess == nil {
+		n.mu.Unlock()
 		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed, "no session in flight")
 	}
-	switch sess.state {
+	state, rollback := sess.state, sess.rollback
+	n.mu.Unlock()
+
+	switch state {
 	case StateArmed, StateLoaded, StateProbed, StateAborted:
 		// StateAborted keeps the timer armed on purpose: it is still a valid net.
 	default:
-		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed, "session state is %q", sess.state)
+		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed, "session state is %q", state)
 	}
 	active, err := n.timerActive(ctx)
 	if err != nil {
@@ -168,21 +247,38 @@ func (n *NftPlane) ValidateRollbackArmability(ctx context.Context) error {
 	if !active {
 		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed, "%s is not active", RollbackTimer)
 	}
-	if _, err := n.run(ctx, n.nft, "--check", "--file", sess.rollback); err != nil {
+	if _, err := n.run(ctx, n.nft, "--check", "--file", rollback); err != nil {
 		return refuse(CodeRollbackUnloadable, platform.ErrRollbackNotArmed,
-			"%s is not loadable: %v", filepath.Base(sess.rollback), err)
+			"%s is not loadable: %v", filepath.Base(rollback), err)
 	}
 	return nil
 }
 
-// Rollback restores rollback.nft and disarms the timer, then verifies the timer
-// is really gone.
+// Rollback restores the session's frozen restore point and disarms the timer,
+// then verifies both: the timer must be gone, and - when the restore point
+// carried a fingerprint - the live ruleset must be the one it described.
+//
+// The version argument is deliberately not used to synthesise a ruleset: the only
+// artefact that can bring the host back is the restore point captured before the
+// session started, so the caller is told the truth about what was restored
+// instead of being asked to trust that "version 3" was re-rendered.
 func (n *NftPlane) Rollback(ctx context.Context, version string) error {
-	sess, ok := n.view()
-	if !ok || sess.rollback == "" {
+	n.runtimeMu.Lock()
+	defer n.runtimeMu.Unlock()
+
+	n.mu.Lock()
+	sess := n.pending
+	if sess == nil {
+		n.mu.Unlock()
 		return refuse(CodeNoSession, ErrNoSession, "no rollback snapshot for version %q", version)
 	}
-	if _, err := n.run(ctx, n.nft, "--file", sess.rollback); err != nil {
+	rollback, snapshotFP := sess.rollback, sess.snapshotFP
+	n.mu.Unlock()
+
+	if strings.TrimSpace(rollback) == "" {
+		return refuse(CodeNoSession, ErrNoSession, "no rollback snapshot for version %q", version)
+	}
+	if _, err := n.run(ctx, n.nft, "--file", rollback); err != nil {
 		return refuse(CodeLoadFailed, fmt.Errorf("linuxagent: rollback load failed: %w", err), "")
 	}
 	if err := n.disarmTimer(ctx); err != nil {
@@ -191,9 +287,24 @@ func (n *NftPlane) Rollback(ctx context.Context, version string) error {
 	if active, err := n.timerActive(ctx); err != nil || active {
 		return refuse(CodeDisarmUnverified, ErrDisarmUnverified, "rollback timer still active (%v)", err)
 	}
+	if snapshotFP != "" {
+		live, err := n.liveFingerprint(ctx)
+		if err != nil {
+			return refuse(CodeLoadFailed,
+				fmt.Errorf("linuxagent: cannot verify the restored ruleset: %w", err), "")
+		}
+		if live != snapshotFP {
+			return refuse(CodeLoadFailed,
+				fmt.Errorf("linuxagent: restored ruleset is %s but the snapshot was %s", live, snapshotFP), "")
+		}
+	}
+
 	n.mu.Lock()
 	if n.pending != nil {
-		_ = n.pending.advance(StateRolledBack)
+		n.pending.timerArmed = false
+		if err := n.pending.advance(StateRolledBack); err != nil {
+			n.pending.lastErr = "rolled back but the session could not record it: " + err.Error()
+		}
 	}
 	n.mu.Unlock()
 	return nil
@@ -208,11 +319,7 @@ func (n *NftPlane) Rollback(ctx context.Context, version string) error {
 // CrossGuard last confirmed a policy, its absence means somebody replaced the
 // table.
 func (n *NftPlane) CheckDrift(ctx context.Context, expected string) error {
-	listing, err := n.run(ctx, n.nft, "list", "ruleset")
-	if err != nil {
-		return fmt.Errorf("linuxagent: cannot list ruleset: %w", err)
-	}
-	got, err := ParseFingerprint(listing)
+	got, err := n.liveFingerprint(ctx)
 	if err != nil {
 		return fmt.Errorf("linuxagent: ruleset drift detected: %w", err)
 	}
@@ -239,12 +346,18 @@ func (n *NftPlane) HealthCheck(ctx context.Context) error {
 	if !strings.Contains(tables, "table inet "+TableName) {
 		return fmt.Errorf("linuxagent: table inet %s is absent; the host is not under CrossGuard enforcement", TableName)
 	}
-	if active, _ := n.timerActive(ctx); active {
+	active, err := n.timerActive(ctx)
+	if err != nil {
+		// "Cannot tell" is not "not armed": an unqueryable timer is a health
+		// problem of its own.
+		return fmt.Errorf("linuxagent: cannot determine whether %s is armed: %w", RollbackTimer, err)
+	}
+	if active {
 		n.mu.Lock()
 		tracked := n.pending != nil
 		n.mu.Unlock()
 		if !tracked {
-			return fmt.Errorf("linuxagent: %s is armed but no session is tracked; an apply was interrupted, verify the live ruleset then `systemctl stop %s`", RollbackTimer, RollbackTimer)
+			return fmt.Errorf("linuxagent: %s is armed but no session is tracked; an apply was interrupted, verify the live ruleset then stop the unit with systemctl", RollbackTimer)
 		}
 	}
 	return nil

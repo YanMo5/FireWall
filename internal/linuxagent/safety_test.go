@@ -3,6 +3,8 @@ package linuxagent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -205,31 +207,175 @@ func TestPrepareIsIdempotentForSameCandidate(t *testing.T) {
 	}
 }
 
-// TestPrepareRefusesSecondCandidateWhileArmed is a G2 failure injection for
-// concurrent publishes: a different policy must not overwrite the candidate and
-// restore files that the armed timer points at.
-func TestPrepareRefusesSecondCandidateWhileArmed(t *testing.T) {
+// TestSecondCandidateReusesTheRestorePoint is the G2 case for a corrected
+// republish after a refused apply: a different candidate may reuse an armed
+// session, but it must never replace the restore point the timer points at.
+// Re-capturing there would baseline the "rollback" on the candidate the operator
+// is trying to escape.
+func TestSecondCandidateReusesTheRestorePoint(t *testing.T) {
 	cp := compiledLinux(t)
 	r := &fakeRunner{run: baseline(cp.SemanticFingerprint)}
 	plane := newPlane(t, r)
 	ctx := context.Background()
 
-	if _, err := plane.PrepareSafeApply(ctx, cp); err != nil {
+	first, err := plane.PrepareSafeApply(ctx, cp)
+	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	before := len(plane.Steps())
+	rollbackPath := filepath.Join(plane.dir, RollbackFile)
+	before, err := os.ReadFile(rollbackPath)
+	if err != nil {
+		t.Fatalf("read restore point: %v", err)
+	}
 
 	other := cp
 	other.SemanticFingerprint = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	other.Version = cp.Version + 1
+	second, err := plane.PrepareSafeApply(ctx, other)
+	if err != nil {
+		t.Fatalf("a corrected candidate must be able to reuse the armed session: %v", err)
+	}
+	if !second.Armed {
+		t.Fatalf("reused evidence is not armed: %+v", second)
+	}
+	if second.RollbackRef != first.RollbackRef {
+		t.Fatalf("restore point moved: %q -> %q", first.RollbackRef, second.RollbackRef)
+	}
+
+	steps := plane.Steps()
+	if got := countPrefix(steps, "nft list ruleset"); got != 1 {
+		t.Fatalf("the restore point was re-captured (%d listings): %v", got, steps)
+	}
+	if got := countPrefix(steps, "systemd-run"); got != 1 {
+		t.Fatalf("the window was re-armed although it was still long: %v", steps)
+	}
+	after, err := os.ReadFile(rollbackPath)
+	if err != nil {
+		t.Fatalf("read restore point: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("rollback.nft was rewritten for the second candidate: %s", after)
+	}
+	ticket, ok := plane.Session()
+	if !ok || ticket.Fingerprint != other.SemanticFingerprint {
+		t.Fatalf("session did not adopt the new candidate: %+v (ok=%t)", ticket, ok)
+	}
+}
+
+// TestRearmKeepsTheBaseline is the G2 case for a window that is nearly over: the
+// agent extends the timer on the same restore point instead of snapshotting the
+// live (possibly bad) candidate as the new "restore" state.
+func TestRearmKeepsTheBaseline(t *testing.T) {
+	cp := compiledLinux(t)
+	r := &fakeRunner{run: baseline(cp.SemanticFingerprint)}
+	now := time.Now()
+	plane := newPlaneWith(t, r, func(o *Options) {
+		o.Clock = func() time.Time { return now }
+	})
+	ctx := context.Background()
+
+	first, err := plane.PrepareSafeApply(ctx, cp)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	rollbackPath := filepath.Join(plane.dir, RollbackFile)
+	before, err := os.ReadFile(rollbackPath)
+	if err != nil {
+		t.Fatalf("read restore point: %v", err)
+	}
+
+	// One second left: below minArmRemaining, so the window is extended.
+	now = now.Add(DefaultArmDuration - time.Second)
+	second, err := plane.PrepareSafeApply(ctx, cp)
+	if err != nil {
+		t.Fatalf("re-arm: %v", err)
+	}
+	if !second.Armed {
+		t.Fatalf("re-armed evidence is not armed: %+v", second)
+	}
+	if !second.FireAt.Time().After(first.FireAt.Time()) {
+		t.Fatalf("the window was not extended: %s -> %s", first.FireAt.Time(), second.FireAt.Time())
+	}
+	steps := plane.Steps()
+	if got := countPrefix(steps, "systemd-run"); got != 2 {
+		t.Fatalf("expected exactly two arms, got %d: %v", got, steps)
+	}
+	if got := countPrefix(steps, "nft list ruleset"); got != 1 {
+		t.Fatalf("re-arming must not re-snapshot, got %d listings: %v", got, steps)
+	}
+	after, err := os.ReadFile(rollbackPath)
+	if err != nil {
+		t.Fatalf("read restore point: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("re-arming rewrote the restore point: %s", after)
+	}
+}
+
+// TestAbortedSessionAcceptsACorrectedPolicy pins recovery: after a failed probe
+// the timer still guards the pre-session ruleset, so a corrected policy must be
+// publishable instead of being refused until the timer fires.
+func TestAbortedSessionAcceptsACorrectedPolicy(t *testing.T) {
+	cp := compiledLinux(t)
+	r := &fakeRunner{run: baseline(cp.SemanticFingerprint)}
+	plane := newPlane(t, r)
+	e := newEngine(t, plane, func(context.Context) error { return errors.New("management unreachable") })
+	ctx := context.Background()
+
+	if _, err := e.Apply(ctx, cp); !errors.Is(err, platform.ErrProbeFailed) {
+		t.Fatalf("expected the probe to fail, got %v", err)
+	}
+	if sess, ok := plane.Session(); !ok || sess.State != StateAborted {
+		t.Fatalf("session after abort = %+v (ok=%t)", sess, ok)
+	}
+
+	corrected := cp
+	corrected.SemanticFingerprint = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	ev, err := plane.PrepareSafeApply(ctx, corrected)
+	if err != nil {
+		t.Fatalf("a corrected policy must be preparable after an abort: %v", err)
+	}
+	if !ev.Armed {
+		t.Fatalf("the reused session must report an armed rollback: %+v", ev)
+	}
+}
+
+// TestLiveCandidateWithoutATimerIsRefused covers the case the timer fired (or was
+// stopped) while the candidate it guarded is still live: another window must not
+// be stacked on top of an unconfirmed ruleset with no net.
+func TestLiveCandidateWithoutATimerIsRefused(t *testing.T) {
+	cp := compiledLinux(t)
+	base := baseline(cp.SemanticFingerprint)
+	var mu sync.Mutex
+	timerActive := true
+	r := &fakeRunner{run: func(name string, args []string) (string, error) {
+		if name == "systemctl" && len(args) == 2 && args[0] == "is-active" {
+			mu.Lock()
+			on := timerActive
+			mu.Unlock()
+			if on {
+				return "active\n", nil
+			}
+			return "inactive\n", nil
+		}
+		return base(name, args)
+	}}
+	plane := newPlane(t, r)
+	e := newEngine(t, plane, func(context.Context) error { return errors.New("management unreachable") })
+	ctx := context.Background()
+
+	if _, err := e.Apply(ctx, cp); !errors.Is(err, platform.ErrProbeFailed) {
+		t.Fatalf("expected the probe to fail, got %v", err)
+	}
+	mu.Lock()
+	timerActive = false // the timer fired; the fake listing still shows the candidate live
+	mu.Unlock()
+
+	other := cp
+	other.SemanticFingerprint = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
 	_, err := plane.PrepareSafeApply(ctx, other)
-	if !errors.Is(err, ErrPendingSession) {
-		t.Fatalf("expected ErrPendingSession, got %v", err)
-	}
-	if code := RefusalCode(err); code != CodePendingSession {
-		t.Fatalf("refusal code = %q, want %q", code, CodePendingSession)
-	}
-	if after := len(plane.Steps()); after != before {
-		t.Fatalf("a refused prepare must run no commands: %v", plane.Steps()[before:])
+	if !errors.Is(err, ErrStaleTimer) {
+		t.Fatalf("a live candidate with no armed timer must be reported, got %v", err)
 	}
 }
 

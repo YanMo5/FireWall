@@ -57,13 +57,19 @@ const (
 
 // transitions is the complete legal edge set. Anything absent is refused, which
 // is what makes the ordering constraints testable in both directions.
+//
+// The edges back to "armed" exist for one reason: a live session may extend its
+// window (or adopt a new candidate) on the restore point it already captured.
+// They never skip a safety step - "armed" is only reachable while a verified
+// timer exists - and no edge leads to "loaded" or "confirmed" from below, so
+// "confirm before probe" and "load before arm" stay impossible.
 var transitions = map[SessionState][]SessionState{
 	StateCandidateChecked: {StateSnapshotCaptured, StateAborted},
 	StateSnapshotCaptured: {StateArmed, StateAborted},
 	StateArmed:            {StateLoaded, StateAborted, StateRolledBack},
-	StateLoaded:           {StateProbed, StateAborted, StateRolledBack},
-	StateProbed:           {StateConfirmed, StateAborted, StateRolledBack},
-	StateAborted:          {StateRolledBack},
+	StateLoaded:           {StateProbed, StateAborted, StateRolledBack, StateArmed},
+	StateProbed:           {StateConfirmed, StateAborted, StateRolledBack, StateArmed},
+	StateAborted:          {StateRolledBack, StateArmed},
 	StateConfirmed:        {},
 	StateRolledBack:       {},
 }
@@ -96,7 +102,9 @@ const (
 	CodeDisarmFailed       = "linuxagent.disarm_failed"
 	CodeDisarmUnverified   = "linuxagent.disarm_unverified"
 	CodeLoadFailed         = "linuxagent.load_failed"
-	CodeRollbackCapture    = "linuxagent.rollback_capture_failed"
+	// CodeCandidateMismatch: the artefact on disk is not what was checked.
+	CodeCandidateMismatch = "linuxagent.candidate_mismatch"
+	CodeRollbackCapture   = "linuxagent.rollback_capture_failed"
 )
 
 // Sentinel refusals, exported so callers can use errors.Is while the concrete
@@ -176,6 +184,16 @@ type session struct {
 	fireAt   time.Time
 	probedAt time.Time
 	lastErr  string
+
+	// Runtime bookkeeping the ticket does not need but the protocol does. These
+	// describe what has actually happened to the host, which is why they are not
+	// derived from the state name: a state can lag the runtime by one command.
+	loaded           bool      // the candidate was loaded; it may be live now
+	timerArmed       bool      // a timer was issued (whether or not it verified)
+	rollbackCaptured bool      // rollback.nft is the frozen pre-session restore point
+	candidateHash    string    // digest of candidate.nft as written and checked
+	snapshotFP       string    // fingerprint the restore point would bring back
+	baselineAt       time.Time // when the restore point was captured
 }
 
 // advance moves the session to next, refusing illegal edges. Callers hold

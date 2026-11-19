@@ -2,6 +2,8 @@ package linuxagent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -17,22 +19,23 @@ import (
 // ruleset: the only runtime effect is a transient timer that is verified active
 // before this function returns.
 //
-// Ordering is enforced twice: here (1 -> 2 -> 2b -> 3) and by the session state
-// machine, which refuses ApplyPolicy until the session is StateArmed.
+// The restore point is captured once per session and never re-captured. That
+// invariant is what makes a retry after a failed probe safe: the timer keeps
+// restoring the ruleset that preceded the whole session, not the candidate that
+// the session is currently trying to install.
 func (n *NftPlane) PrepareSafeApply(ctx context.Context, p platform.CompiledPolicy) (platform.ArmEvidence, error) {
 	if strings.TrimSpace(p.SemanticFingerprint) == "" {
 		return platform.ArmEvidence{}, platform.ErrUnfingerprinted
 	}
 
 	// One in-flight apply per host. Without this, two concurrent prepares would
-	// both write candidate.nft/rollback.nft and fight over one transient unit.
+	// both write candidate.nft and fight over one transient unit.
 	n.prepareMu.Lock()
 	defer n.prepareMu.Unlock()
 
-	// Idempotency and single-flight:
-	//   same candidate + live timer -> replay the evidence, run nothing;
-	//   different candidate         -> refuse, the other timer is still the net.
-	if ev, done, err := n.reuseArmed(ctx, p); done {
+	// A live session owns the restore point and the timer; a new candidate may
+	// reuse both, but it may not replace them.
+	if ev, handled, err := n.claimSession(ctx, p); handled {
 		return ev, err
 	}
 
@@ -56,107 +59,256 @@ func (n *NftPlane) PrepareSafeApply(ctx context.Context, p platform.CompiledPoli
 	return ev, nil
 }
 
-// prepare is the protocol body. A failure here must leave the runtime exactly
-// as it was: the only mutation performed before this function succeeds is the
-// creation of the transient timer, and it is verified active before returning.
-func (n *NftPlane) prepare(ctx context.Context, sess *session, p platform.CompiledPolicy) (platform.ArmEvidence, error) {
-	script, err := Render(p)
+// claimSession decides whether an existing session can host this candidate.
+//
+// It never rewrites rollback.nft: the restore point describes the ruleset that
+// preceded the session, and re-capturing it while a candidate is live would
+// baseline the "rollback" on the very ruleset the operator may be trying to
+// escape. A different policy is therefore allowed to reuse an armed session,
+// while the restore file stays frozen.
+func (n *NftPlane) claimSession(ctx context.Context, p platform.CompiledPolicy) (platform.ArmEvidence, bool, error) {
+	n.mu.Lock()
+	s := n.pending
+	if s == nil {
+		n.mu.Unlock()
+		return platform.ArmEvidence{}, false, nil
+	}
+	state, fp, fireAt, loaded := s.state, s.fingerprint, s.fireAt, s.loaded
+	n.mu.Unlock()
+
+	if state.terminal() {
+		n.clearSession(s)
+		return platform.ArmEvidence{}, false, nil
+	}
+
+	active, err := n.timerActive(ctx)
 	if err != nil {
+		return platform.ArmEvidence{}, true, err
+	}
+	if !active {
+		// No timer: it fired (restoring the host) or someone stopped it. If the
+		// candidate it guarded is still live, the host is running an unconfirmed
+		// ruleset with no net at all; stacking a fresh window on top would hide
+		// that instead of reporting it.
+		if loaded {
+			if live, lerr := n.liveFingerprint(ctx); lerr == nil && live == fp {
+				return platform.ArmEvidence{}, true, refuse(CodeStaleTimer, ErrStaleTimer,
+					"the candidate %s is still live while its rollback timer is no longer armed; "+
+						"restore it with 'nft --file %s' (or restart the agent) before preparing another policy",
+					fp, filepath.Base(s.rollback))
+			}
+		}
+		n.clearSession(s)
+		return platform.ArmEvidence{}, false, nil
+	}
+
+	if fireAt.IsZero() {
+		// An armed unit with no recorded deadline cannot be turned into evidence
+		// anyone can verify; drop the session instead of handing out a guess.
+		n.clearSession(s)
+		return platform.ArmEvidence{}, false, nil
+	}
+
+	if remaining := fireAt.Sub(n.clock()); remaining < n.minArmRemaining() {
+		// Extend the window on the same restore point: disarm, prove the retained
+		// file is still loadable, re-arm. No re-snapshot, no new baseline.
+		if err := n.disarmTimer(ctx); err != nil {
+			return platform.ArmEvidence{}, true, fmt.Errorf("linuxagent: cannot re-arm %s: %w", RollbackTimer, err)
+		}
+		if _, err := n.run(ctx, n.nft, "--check", "--file", s.rollback); err != nil {
+			return platform.ArmEvidence{}, true, refuse(CodeRollbackUnloadable, ErrRollbackUnloadable,
+				"the retained restore point %s is no longer loadable: %v", filepath.Base(s.rollback), err)
+		}
+		if err := n.armTimer(ctx, s); err != nil {
+			return platform.ArmEvidence{}, true, err
+		}
+	}
+
+	if p.SemanticFingerprint != fp {
+		// Only the candidate changes. rollback.nft is deliberately untouched.
+		if err := n.writeCandidate(ctx, s, p); err != nil {
+			return platform.ArmEvidence{}, true, err
+		}
+	}
+
+	n.mu.Lock()
+	if n.pending != s {
+		n.mu.Unlock()
+		return platform.ArmEvidence{}, true, refuse(CodePendingSession, ErrPendingSession,
+			"the in-flight session changed while preparing another candidate")
+	}
+	s.policyName, s.version, s.fingerprint = p.PolicyName, p.Version, p.SemanticFingerprint
+	s.loaded = false
+	s.probedAt = time.Time{}
+	s.ticketID = ""
+	s.lastErr = ""
+	if err := s.advance(StateArmed); err != nil {
+		n.mu.Unlock()
+		return platform.ArmEvidence{}, true, refuse(CodePendingSession, ErrPendingSession,
+			"session state %q cannot accept a new candidate: %v", state, err)
+	}
+	ev := s.evidence()
+	n.mu.Unlock()
+	return ev, true, nil
+}
+
+// prepare is the protocol body for a fresh session. A failure here must leave the
+// runtime exactly as it was: the only mutation performed before this function
+// succeeds is the creation of the transient timer, and it is verified active
+// before returning.
+func (n *NftPlane) prepare(ctx context.Context, sess *session, p platform.CompiledPolicy) (platform.ArmEvidence, error) {
+	// 1. Render, write and syntax-check the candidate. No runtime change.
+	if err := n.writeCandidate(ctx, sess, p); err != nil {
 		return platform.ArmEvidence{}, err
 	}
-	if err := os.MkdirAll(n.dir, 0o750); err != nil {
-		return platform.ArmEvidence{}, fmt.Errorf("linuxagent: create work dir %s: %w", n.dir, err)
-	}
-	if err := writeFileAtomic(sess.candidate, []byte(script)); err != nil {
-		return platform.ArmEvidence{}, fmt.Errorf("linuxagent: write candidate: %w", err)
-	}
-	n.advance(sess, StateCandidateChecked)
-
-	// 1. Syntax and kernel-compatibility preflight. No runtime change.
-	if _, err := n.run(ctx, n.nft, "--check", "--file", sess.candidate); err != nil {
-		return platform.ArmEvidence{}, fmt.Errorf("linuxagent: nft --check rejected the candidate: %w", err)
+	if err := n.advance(sess, StateCandidateChecked); err != nil {
+		return platform.ArmEvidence{}, refuse(CodeNoSession, ErrNoSession, "candidate-checked: %v", err)
 	}
 
 	// 2. Capture the live state as the restore point, and refuse to arm against
-	// nothing: restoring an empty ruleset would be fail-open.
+	//    nothing: restoring an empty ruleset would be fail-open.
+	if err := n.captureRestorePoint(ctx, sess); err != nil {
+		return platform.ArmEvidence{}, err
+	}
+	if err := n.advance(sess, StateSnapshotCaptured); err != nil {
+		return platform.ArmEvidence{}, refuse(CodeNoSession, ErrNoSession, "snapshot-captured: %v", err)
+	}
+
+	// 2b. Prove the restore file is loadable BEFORE arming it. Discovering that
+	//     it is not, five minutes after the apply, is the outage this protocol
+	//     exists to prevent.
+	if _, err := n.run(ctx, n.nft, "--check", "--file", sess.rollback); err != nil {
+		return platform.ArmEvidence{}, refuse(CodeRollbackUnloadable, ErrRollbackUnloadable,
+			"the kernel rejects %s: %v", filepath.Base(sess.rollback), err)
+	}
+
+	// 3. Arm the timer BEFORE anything is loaded.
+	if err := n.armTimer(ctx, sess); err != nil {
+		return platform.ArmEvidence{}, err
+	}
+
+	n.mu.Lock()
+	ev := sess.evidence()
+	n.mu.Unlock()
+	ev.Mechanism = fmt.Sprintf("systemd-run --unit=%s --on-active=%s %s --file %s",
+		RollbackUnit, formatOnActive(n.armDuration), n.nft, filepath.Base(sess.rollback))
+	return ev, nil
+}
+
+// writeCandidate renders p, writes candidate.nft atomically, records its digest
+// and proves the kernel accepts it. It does not touch the state machine: callers
+// decide which state the session has reached.
+func (n *NftPlane) writeCandidate(ctx context.Context, sess *session, p platform.CompiledPolicy) error {
+	script, err := Render(p)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(n.dir, 0o750); err != nil {
+		return fmt.Errorf("linuxagent: create work dir %s: %w", n.dir, err)
+	}
+	if err := writeFileAtomic(sess.candidate, []byte(script)); err != nil {
+		return fmt.Errorf("linuxagent: write candidate: %w", err)
+	}
+	n.mu.Lock()
+	sess.candidateHash = sha256Hex(script)
+	n.mu.Unlock()
+
+	if _, err := n.run(ctx, n.nft, "--check", "--file", sess.candidate); err != nil {
+		return fmt.Errorf("linuxagent: nft --check rejected the candidate: %w", err)
+	}
+	return nil
+}
+
+// captureRestorePoint records the pre-session ruleset. It is called once per
+// session: the file it writes is the only thing the armed timer will ever load.
+func (n *NftPlane) captureRestorePoint(ctx context.Context, sess *session) error {
 	live, err := n.run(ctx, n.nft, "list", "ruleset")
 	if err != nil {
-		return platform.ArmEvidence{}, fmt.Errorf("linuxagent: cannot capture current ruleset: %w", err)
+		return fmt.Errorf("linuxagent: cannot capture current ruleset: %w", err)
 	}
 	if strings.TrimSpace(live) == "" {
-		return platform.ArmEvidence{}, errors.New("linuxagent: live ruleset is empty; refusing to arm a rollback that would restore an empty (fail-open) ruleset")
+		return errors.New("linuxagent: live ruleset is empty; refusing to arm a rollback that would restore an empty (fail-open) ruleset")
 	}
 	if err := writeFileAtomic(sess.snapshot, []byte(live)); err != nil {
-		return platform.ArmEvidence{}, fmt.Errorf("linuxagent: write %s: %w", filepath.Base(sess.snapshot), err)
+		return fmt.Errorf("linuxagent: write %s: %w", filepath.Base(sess.snapshot), err)
 	}
 
 	// The restore file must load while the candidate's table still exists, so it
 	// is a scoped destroy+recreate of the CrossGuard table rather than a raw
-	// dump: `nft -f` of a dump re-adds existing tables and fails with
+	// dump: reloading a dump re-adds existing tables and fails with
 	// "File exists", leaving the candidate live and the "rollback" fictional.
 	scoped, err := n.run(ctx, n.nft, "list", "table", "inet", TableName)
 	if err != nil {
 		if !isMissingTable(err) {
-			return platform.ArmEvidence{}, refuse(CodeRollbackCapture, ErrRollbackUnloadable,
+			return refuse(CodeRollbackCapture, ErrRollbackUnloadable,
 				"cannot capture table inet %s for the restore point: %v", TableName, err)
 		}
 		// First install: rolling back means "remove what we are about to add".
 		scoped = ""
 	}
 	if err := writeFileAtomic(sess.rollback, []byte(buildRollbackScript(scoped, n.clock()))); err != nil {
-		return platform.ArmEvidence{}, fmt.Errorf("linuxagent: write %s: %w", filepath.Base(sess.rollback), err)
+		return fmt.Errorf("linuxagent: write %s: %w", filepath.Base(sess.rollback), err)
 	}
 
-	// 2b. Prove the restore file is loadable BEFORE arming it. Discovering that
-	// it is not, five minutes after the apply, is the outage this protocol
-	// exists to prevent.
-	if _, err := n.run(ctx, n.nft, "--check", "--file", sess.rollback); err != nil {
-		return platform.ArmEvidence{}, refuse(CodeRollbackUnloadable, ErrRollbackUnloadable,
-			"the kernel rejects %s: %v", filepath.Base(sess.rollback), err)
-	}
-	n.advance(sess, StateSnapshotCaptured)
+	// The marker inside the full listing is the fingerprint the restore would
+	// bring back; Rollback uses it to verify the restore actually happened.
+	snapshotFP, _ := ParseFingerprint(live)
+	n.mu.Lock()
+	sess.rollbackCaptured = true
+	sess.baselineAt = n.clock()
+	sess.snapshotFP = snapshotFP
+	n.mu.Unlock()
+	return nil
+}
 
-	// 3. Arm the timer BEFORE anything is loaded.
+// armTimer starts the transient unit and verifies it is active. "Armed" is a
+// verified fact, never an intention.
+func (n *NftPlane) armTimer(ctx context.Context, sess *session) error {
 	fireAt := n.clock().Add(n.armDuration)
 	if _, err := n.run(ctx, n.systemdRun, "--unit="+RollbackUnit, "--on-active="+formatOnActive(n.armDuration), n.nft, "--file", sess.rollback); err != nil {
 		if active, _ := n.timerActive(ctx); active {
-			return platform.ArmEvidence{}, refuse(CodeStaleTimer, ErrStaleTimer,
-				"%s is already armed by an earlier, unconfirmed apply; verify the live ruleset, run `systemctl stop %s`, then retry: %v",
+			return refuse(CodeStaleTimer, ErrStaleTimer,
+				"%s is already armed by an earlier, unconfirmed apply; verify the live ruleset, run 'systemctl stop %s', then retry: %v",
 				RollbackTimer, RollbackTimer, err)
 		}
-		return platform.ArmEvidence{}, fmt.Errorf("linuxagent: arming rollback timer failed: %w", err)
+		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed,
+			"arming %s failed: %v", RollbackTimer, err)
 	}
 
-	// Prove the arm took effect: a timer that was never created is not a safety
-	// net, so "armed" is a verified fact, not an intention.
+	// Until the verification below succeeds the session must count as owning a
+	// possible timer: a failed check must not make an armed unit invisible.
+	n.mu.Lock()
+	sess.timerArmed = true
+	n.mu.Unlock()
+
 	state, err := n.run(ctx, n.systemctl, "is-active", RollbackTimer)
 	if err != nil {
-		return platform.ArmEvidence{}, refuse(CodeNotArmed, platform.ErrRollbackNotArmed,
+		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed,
 			"cannot query %s: %v", RollbackTimer, err)
 	}
 	if got := strings.TrimSpace(state); got != "active" {
-		return platform.ArmEvidence{}, refuse(CodeNotArmed, platform.ErrRollbackNotArmed,
-			"%s state is %q, want \"active\"", RollbackTimer, got)
+		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed,
+			"%s state is %q, want active", RollbackTimer, got)
 	}
 
 	n.mu.Lock()
 	sess.armedAt, sess.fireAt = n.clock(), fireAt
-	_ = sess.advance(StateArmed)
-	ev := sess.evidence()
+	if err := sess.advance(StateArmed); err != nil {
+		n.mu.Unlock()
+		return refuse(CodeNotArmed, platform.ErrRollbackNotArmed,
+			"timer armed but the session cannot record it: %v", err)
+	}
 	n.mu.Unlock()
-
-	ev.Mechanism = fmt.Sprintf("systemd-run --unit=%s --on-active=%s %s --file %s",
-		RollbackUnit, formatOnActive(n.armDuration), n.nft, filepath.Base(sess.rollback))
-	return ev, nil
+	return nil
 }
 
-// advance applies a state transition under the lock. Illegal edges are
-// impossible here because the caller is protocol code; the state machine still
-// records the assertion rather than trusting the call order.
-func (n *NftPlane) advance(s *session, next SessionState) {
+// advance applies a state transition under the lock and returns the refusal
+// instead of discarding it: a rejected edge means the protocol ran out of order,
+// which the caller has to see.
+func (n *NftPlane) advance(s *session, next SessionState) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	_ = s.advance(next)
+	return s.advance(next)
 }
 
 // abandon records a failed prepare. A session that may own a live timer is kept
@@ -169,12 +321,14 @@ func (n *NftPlane) abandon(s *session, cause error) {
 		return
 	}
 	s.lastErr = cause.Error()
-	switch s.state {
-	case StateArmed, StateLoaded, StateProbed:
-		// The timer may be live: keep the session, do not hide an armed rollback.
-	default:
-		n.pending = nil
+	// The state may lag the runtime (the arm was issued, the verification
+	// failed), so the timer flag - not the state - decides whether this session
+	// may still own an armed rollback.
+	if s.timerArmed {
+		_ = s.advance(StateAborted)
+		return
 	}
+	n.pending = nil
 }
 
 // clearSession forgets s if it is still the current session.
@@ -186,68 +340,21 @@ func (n *NftPlane) clearSession(s *session) {
 	}
 }
 
-// reuseArmed implements idempotency:
-//
-//   - same fingerprint and a live timer: return the existing evidence without
-//     running a single command, so a retried prepare cannot stack timers;
-//   - same fingerprint but the window is nearly over: re-arm rather than hand
-//     out a ticket that could be confirmed after the timer fired;
-//   - different fingerprint: refuse, because the other candidate owns the only
-//     armed net.
-func (n *NftPlane) reuseArmed(ctx context.Context, p platform.CompiledPolicy) (platform.ArmEvidence, bool, error) {
-	n.mu.Lock()
-	s := n.pending
-	if s == nil {
-		n.mu.Unlock()
-		return platform.ArmEvidence{}, false, nil
-	}
-	state, fp, fireAt := s.state, s.fingerprint, s.fireAt
-	policyName, version := s.policyName, s.version
-	ev := s.evidence()
-	n.mu.Unlock()
-
-	if state.terminal() {
-		n.clearSession(s)
-		return platform.ArmEvidence{}, false, nil
-	}
-	if fp != p.SemanticFingerprint {
-		return platform.ArmEvidence{}, true, refuse(CodePendingSession, ErrPendingSession,
-			"policy %q v%d (%s) is still in flight in state %q; confirm or abort it before preparing another candidate",
-			policyName, version, fp, state)
-	}
-
-	active, err := n.timerActive(ctx)
-	if err != nil {
-		return platform.ArmEvidence{}, true, fmt.Errorf("linuxagent: cannot determine whether %s is still armed: %w", RollbackTimer, err)
-	}
-	if !active {
-		// The timer already fired or was stopped: this session is history.
-		n.clearSession(s)
-		return platform.ArmEvidence{}, false, nil
-	}
-	if remaining := time.Until(fireAt); remaining < n.minArmRemaining() {
-		if err := n.disarmTimer(ctx); err != nil {
-			return platform.ArmEvidence{}, true, fmt.Errorf("linuxagent: cannot re-arm %s: %w", RollbackTimer, err)
-		}
-		n.clearSession(s)
-		return platform.ArmEvidence{}, false, nil
-	}
-	return ev, true, nil
-}
-
 // timerActive reports whether the rollback timer is currently armed. systemctl
-// exits non-zero for inactive/failed units while still printing the state, so
-// the output is authoritative and the exit status is not.
+// exits non-zero for inactive/failed units while still printing the state, so the
+// output is authoritative and the exit status is not. A query that produced no
+// state at all is an error, never "not armed": the two must not be confused by a
+// caller that is deciding whether it is safe to load a ruleset.
 func (n *NftPlane) timerActive(ctx context.Context) (bool, error) {
 	out, err := n.run(ctx, n.systemctl, "is-active", RollbackTimer)
 	state := strings.TrimSpace(out)
-	if err != nil {
-		return state == "active", nil
-	}
 	switch state {
 	case "active", "activating":
 		return true, nil
 	case "inactive", "failed", "deactivating", "":
+		if err != nil && state == "" {
+			return false, fmt.Errorf("linuxagent: cannot query %s: %w", RollbackTimer, err)
+		}
 		return false, nil
 	default:
 		return false, fmt.Errorf("linuxagent: unexpected %s state %q", RollbackTimer, state)
@@ -267,7 +374,8 @@ func (n *NftPlane) disarmTimer(ctx context.Context) error {
 }
 
 // minArmRemaining is the shortest remaining window a replayed prepare may hand
-// out. Below it the ticket races the automatic rollback, so the agent re-arms.
+// out. Below it the ticket races the automatic rollback, so the agent extends the
+// window on the same restore point.
 func (n *NftPlane) minArmRemaining() time.Duration {
 	d := n.armDuration / 10
 	if d < 30*time.Second {
@@ -279,20 +387,30 @@ func (n *NftPlane) minArmRemaining() time.Duration {
 	return d
 }
 
+// liveFingerprint reads the marker the kernel kept from the loaded ruleset.
+func (n *NftPlane) liveFingerprint(ctx context.Context) (string, error) {
+	listing, err := n.run(ctx, n.nft, "list", "ruleset")
+	if err != nil {
+		return "", fmt.Errorf("linuxagent: cannot list ruleset: %w", err)
+	}
+	return ParseFingerprint(listing)
+}
+
 // buildRollbackScript renders the file the armed timer loads.
 //
-// It is deliberately not a raw `nft list ruleset` dump: re-loading a dump
-// re-adds tables that still exist and fails with "File exists", so the timer
-// would restore nothing. `destroy table` is the non-strict delete (no error when
-// the table is absent, nft >= 0.9.6), and combining it with the scoped snapshot
-// in one file keeps the restore a single atomic nft transaction.
+// It is deliberately not a raw nft list ruleset dump: re-loading a dump re-adds
+// tables that still exist and fails with "File exists", so the timer would
+// restore nothing. A non-strict table delete (no error when the table is absent,
+// nft >= 0.9.6) combined with the scoped snapshot in one file keeps the restore a
+// single atomic nft transaction.
 //
-// `flush ruleset` is never emitted: it is the one statement that can leave the
+// A wholesale flush is never emitted: it is the one statement that can leave the
 // host with an empty, policy-free ruleset.
 func buildRollbackScript(scoped string, capturedAt time.Time) string {
 	var b strings.Builder
-	b.WriteString("# CrossGuard rollback ruleset - restore point captured at " +
-		capturedAt.UTC().Format(time.RFC3339) + "\n")
+	b.WriteString("# CrossGuard rollback ruleset - restore point captured at ")
+	b.WriteString(capturedAt.UTC().Format(time.RFC3339))
+	b.WriteString("\n")
 	b.WriteString("# Loaded by the armed transient timer as one atomic nft transaction.\n")
 	b.WriteString("# Scope: table inet " + TableName + " only. Never a global flush, and never\n")
 	b.WriteString("# an empty file: restoring nothing is fail-open.\n")
@@ -335,4 +453,10 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// sha256Hex is the digest recorded for a candidate artefact.
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }

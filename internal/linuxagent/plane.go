@@ -67,6 +67,10 @@ type NftPlane struct {
 
 	// prepareMu serialises PrepareSafeApply (one in-flight apply per host).
 	prepareMu sync.Mutex
+	// runtimeMu serialises the operations that rewrite the live ruleset (the
+	// candidate load, the operator rollback, the immediate restore). Prepare and
+	// confirm are already single-flight through prepareMu and the state machine.
+	runtimeMu sync.Mutex
 
 	mu      sync.Mutex
 	steps   []string
