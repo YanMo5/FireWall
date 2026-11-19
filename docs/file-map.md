@@ -139,6 +139,7 @@
 | `internal/management/validate.go` | 下发前门禁 `runGates`（schema/语义/编译/矩阵）与规范化 JSON | 门禁只放行"编译与矩阵都 OK"的策略 |
 | `internal/management/errors.go` | 统一错误码与响应形状 | 错误码是 API 契约，CLI 与测试都按码断言 |
 | `internal/management/posture.go` | `GET /agents/{id}/posture`：健康与姿态汇总 | 它跑的是真实健康检查，别在测试里期待"总是绿" |
+| `internal/management/handlers_users.go` | 身份面：用户 CRUD、禁用、吊销会话 | 改角色/禁用会吊销会话；最后一个管理员不可删除或降级 |
 | `internal/management/metrics.go` | `GET /api/v1/metrics`（Prometheus）、`/healthz`、`/readyz` | 指标与姿态共用 `buildPosture`，两者不允许给出不同结论 |
 | `internal/management/traffic_overview.go` | 流量总览聚合接口 | 采样是累计值，聚合要带时间窗 |
 | `internal/management/handlers_policy.go` | 策略 CRUD 与版本 | 版本单调性在 store 层强制，别在 handler 里绕过 |

@@ -66,6 +66,12 @@ type Store interface {
 	// Users.
 	CreateUser(ctx context.Context, u User) error
 	UserByUsername(ctx context.Context, username string) (User, error)
+	UserByID(ctx context.Context, id string) (User, error)
+	ListUsers(ctx context.Context) ([]User, error)
+	// UpdateUser replaces the editable fields (role, disabled, MFA flag) of an
+	// existing account. It must not create a user and must refuse a rename.
+	UpdateUser(ctx context.Context, u User) error
+	DeleteUser(ctx context.Context, id string) error
 	MarkLogin(ctx context.Context, userID string, at time.Time) error
 
 	// Policies.

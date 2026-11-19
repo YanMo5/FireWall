@@ -23,6 +23,7 @@ func Matrix() map[Role]map[Permission]bool {
 			PermPolicyApply:    true,
 			PermPolicyRollback: true,
 			PermAuditRead:      true,
+			PermUserManage:     true,
 		}),
 	}
 	return m
@@ -57,7 +58,7 @@ func Permissions(role Role) []Permission {
 	order := []Permission{
 		PermPolicyRead, PermPolicyWrite, PermPolicyValidate,
 		PermPolicyApply, PermPolicyRollback,
-		PermAgentRead, PermLogRead, PermAuditRead,
+		PermAgentRead, PermLogRead, PermAuditRead, PermUserManage,
 	}
 	perms := Matrix()[role]
 	out := make([]Permission, 0, len(perms))

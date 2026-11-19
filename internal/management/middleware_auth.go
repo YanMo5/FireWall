@@ -58,6 +58,12 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			writeError(w, unauthenticated("invalid or expired session"))
 			return
 		}
+		if user.Disabled {
+			s.recordDenied(r, "session belongs to a disabled account")
+			_ = s.sessions.Delete(r.Context(), token)
+			writeError(w, unauthenticated("invalid or expired session"))
+			return
+		}
 		p := principal{UserID: user.ID, Username: user.Username, Role: user.Role}
 		ctx := context.WithValue(r.Context(), ctxKeyPrincipal, p)
 		ctx = context.WithValue(ctx, ctxKeySession, sess)

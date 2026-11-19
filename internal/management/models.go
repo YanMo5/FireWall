@@ -60,17 +60,24 @@ const (
 	PermAgentRead      Permission = "agent:read"
 	PermLogRead        Permission = "log:read"
 	PermAuditRead      Permission = "audit:read"
+	// PermUserManage covers the identity surface (create/disable/delete users and
+	// revoke their sessions). Admin only: an auditor may read the trail but must
+	// not be able to mint identities.
+	PermUserManage Permission = "user:manage"
 )
 
 // User is a management-plane principal.
 type User struct {
-	ID           string     `json:"id"`
-	Username     string     `json:"username"`
-	PasswordHash string     `json:"-"` // never serialised, never logged
-	Role         Role       `json:"role"`
-	MFAEnabled   bool       `json:"mfaEnabled"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	LastLoginAt  *time.Time `json:"lastLoginAt,omitempty"`
+	ID           string `json:"id"`
+	Username     string `json:"username"`
+	PasswordHash string `json:"-"` // never serialised, never logged
+	Role         Role   `json:"role"`
+	MFAEnabled   bool   `json:"mfaEnabled"`
+	// Disabled accounts keep their row (and their audit history) but cannot
+	// authenticate. Deleting a user is a separate, rarer decision.
+	Disabled    bool       `json:"disabled"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	LastLoginAt *time.Time `json:"lastLoginAt,omitempty"`
 }
 
 // PolicyStatus is the lifecycle state of a policy. The transitions that are
@@ -238,4 +245,8 @@ const (
 	ActionPolicyApplyPhase = "policy.apply.phase"
 	ActionPolicyRollback   = "policy.rollback"
 	ActionAuditRead        = "audit.read"
+	ActionUserCreate       = "user.create"
+	ActionUserUpdate       = "user.update"
+	ActionUserDelete       = "user.delete"
+	ActionUserRevoke       = "user.revoke_sessions"
 )

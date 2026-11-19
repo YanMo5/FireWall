@@ -55,6 +55,13 @@ func (s *Server) routeTable() []route {
 		{"GET /api/v1/agents/{id}/traffic", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handleAgentTraffic},
 		{"GET /api/v1/agents/{id}/drift", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handleAgentDrift},
 
+		// Identity. Admin only: an auditor reads the trail, but cannot mint users.
+		{"GET /api/v1/users", routeMeta{perm: PermUserManage, resourceType: "user"}, s.handleListUsers},
+		{"POST /api/v1/users", routeMeta{perm: PermUserManage, action: ActionUserCreate, resourceType: "user"}, s.handleCreateUser},
+		{"PATCH /api/v1/users/{id}", routeMeta{perm: PermUserManage, action: ActionUserUpdate, resourceType: "user"}, s.handleUpdateUser},
+		{"DELETE /api/v1/users/{id}", routeMeta{perm: PermUserManage, action: ActionUserDelete, resourceType: "user"}, s.handleDeleteUser},
+		{"POST /api/v1/users/{id}/revoke-sessions", routeMeta{perm: PermUserManage, action: ActionUserRevoke, resourceType: "user"}, s.handleRevokeUserSessions},
+
 		// Observability.
 		{"GET /api/v1/traffic", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handleTrafficOverview},
 		{"GET /api/v1/posture", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handlePosture},

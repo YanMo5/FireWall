@@ -114,6 +114,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, unauthenticated("invalid credentials"))
 		return
 	}
+	if user.Disabled {
+		s.loginGuard.fail(req.Username)
+		s.auditLogin(r, req.Username, OutcomeFailed, "account is disabled")
+		writeError(w, unauthenticated("invalid credentials"))
+		return
+	}
 	if !ok {
 		s.loginGuard.fail(req.Username)
 		s.auditLogin(r, req.Username, OutcomeFailed, "wrong password")

@@ -117,6 +117,10 @@ type SessionStore interface {
 	Create(ctx context.Context, token string, s Session) error
 	Get(ctx context.Context, token string) (Session, error)
 	Delete(ctx context.Context, token string) error
+	// DeleteByUser revokes every session of one account and reports how many were
+	// dropped. Role changes and disables call it so authority cannot outlive the
+	// decision that removed it.
+	DeleteByUser(ctx context.Context, userID string) (int, error)
 }
 
 // MemorySessions is the in-process session store. It is correct for a single
@@ -175,6 +179,20 @@ func (m *MemorySessions) Delete(_ context.Context, token string) error {
 	defer m.mu.Unlock()
 	delete(m.sessions, sessionKey(token))
 	return nil
+}
+
+// DeleteByUser implements SessionStore.
+func (m *MemorySessions) DeleteByUser(_ context.Context, userID string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for k, s := range m.sessions {
+		if s.UserID == userID {
+			delete(m.sessions, k)
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (m *MemorySessions) sweepLocked() {

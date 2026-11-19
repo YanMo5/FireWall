@@ -188,6 +188,20 @@ func (e *testEnv) login(username, password string) (int, map[string]any) {
 	return resp.StatusCode, out
 }
 
+// loginAs logs in as an arbitrary account and returns its bearer token.
+func (e *testEnv) loginAs(t *testing.T, username, password string) string {
+	t.Helper()
+	status, body := e.login(username, password)
+	if status != http.StatusOK {
+		t.Fatalf("login as %s: %d %v", username, status, body)
+	}
+	tok, _ := body["token"].(string)
+	if tok == "" {
+		t.Fatalf("login as %s returned no token", username)
+	}
+	return tok
+}
+
 // token logs in and fails the test when the API refuses.
 func (e *testEnv) token(username string) string {
 	e.t.Helper()

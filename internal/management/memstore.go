@@ -141,6 +141,65 @@ func (m *MemoryStore) UserByUsername(ctx context.Context, username string) (User
 	return u, nil
 }
 
+// UserByID implements Store.
+func (m *MemoryStore) UserByID(ctx context.Context, id string) (User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, u := range m.users {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return User{}, fmt.Errorf("%w: user id %q", ErrNotFound, id)
+}
+
+// ListUsers implements Store. Rows are sorted by username so a client's view is
+// stable across calls.
+func (m *MemoryStore) ListUsers(ctx context.Context) ([]User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]User, 0, len(m.users))
+	for _, u := range m.users {
+		out = append(out, u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out, nil
+}
+
+// UpdateUser implements Store. The username is immutable (it keys the store and
+// the audit trail), so a rename is refused rather than silently forking history.
+func (m *MemoryStore) UpdateUser(ctx context.Context, u User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, cur := range m.users {
+		if cur.ID != u.ID {
+			continue
+		}
+		if name != u.Username {
+			return fmt.Errorf("%w: user %q cannot be renamed to %q", ErrConflict, name, u.Username)
+		}
+		if !u.Role.Valid() {
+			return fmt.Errorf("%w: unknown role %q", ErrConflict, u.Role)
+		}
+		m.users[name] = u
+		return nil
+	}
+	return fmt.Errorf("%w: user id %q", ErrNotFound, u.ID)
+}
+
+// DeleteUser implements Store.
+func (m *MemoryStore) DeleteUser(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, u := range m.users {
+		if u.ID == id {
+			delete(m.users, name)
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: user id %q", ErrNotFound, id)
+}
+
 // MarkLogin implements Store.
 func (m *MemoryStore) MarkLogin(ctx context.Context, userID string, at time.Time) error {
 	m.mu.Lock()

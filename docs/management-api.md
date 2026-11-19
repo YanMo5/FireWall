@@ -112,6 +112,11 @@ TLS 下限由 `management.TLSConfig()` 统一给出（TLS 1.3，`h2`/`http/1.1`�
 | `POST` | `/api/v1/policies/{id}/rollback` | `policy:rollback` | `policy.rollback` | 恢复历史版本，**只**走 `Applier.Rollback` |
 | `GET` | `/api/v1/traffic` | `agent:read` | - | 机群流量总览（大屏数据源）：每台上报主机的速率与规则命中，汇总为 fleet 合计 |
 | `GET` | `/api/v1/posture` | `agent:read` | - | 防护态势总览：TLS/RBAC/限流/登录制动/审计链/门禁/回滚武装/漂移/主机健康 |
+| `GET` | `/api/v1/users` | `user:manage` | - | 账户列表（不含口令哈希） |
+| `POST` | `/api/v1/users` | `user:manage` | `user.create` | 创建账户（口令 ≥12 位，角色 admin/auditor/viewer） |
+| `PATCH` | `/api/v1/users/{id}` | `user:manage` | `user.update` | 改角色/禁用；角色变更与禁用会同时吊销该账户全部会话 |
+| `DELETE` | `/api/v1/users/{id}` | `user:manage` | `user.delete` | 删除账户；拒绝删除自己与最后一个管理员 |
+| `POST` | `/api/v1/users/{id}/revoke-sessions` | `user:manage` | `user.revoke_sessions` | 吊销该账户全部会话，返回吊销数量 |
 | `GET` | `/api/v1/agents` | `agent:read` | - | Agent 清单与心跳状态 |
 | `GET` | `/api/v1/agents/{id}/stats` | `agent:read` | - | 运行时计数（未接线时 `503 not_configured`） |
 | `GET` | `/api/v1/agents/{id}/traffic` | `agent:read` | - | 流量采样：接口字节/包速率 + 规则命中数；未接线时 `503 not_configured` |
