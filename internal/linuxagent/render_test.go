@@ -306,3 +306,26 @@ func TestParseFingerprintRejectsUnalignedText(t *testing.T) {
 		t.Fatalf("live form = %q, %v", v, err)
 	}
 }
+
+// TestRenderCarriesTheAntiAbuseBaseline pins the two unconditional protections: an
+// invalid-state drop in both chains and a new-connection ceiling on input. They are
+// not policy-controlled on purpose - a policy must not be able to disable them.
+func TestRenderCarriesTheAntiAbuseBaseline(t *testing.T) {
+	script, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, chain := range []string{"input", "output"} {
+		body := chainBody(t, script, chain)
+		if !strings.Contains(body, "ct state invalid drop comment \"cg:invalid\"") {
+			t.Fatalf("%s chain is missing the invalid-state drop:\n%s", chain, body)
+		}
+	}
+	input := chainBody(t, script, "input")
+	if !strings.Contains(input, "limit rate over 200/second burst 400 packets drop comment \"cg:syn-flood\"") {
+		t.Fatalf("input chain is missing the new-connection ceiling:\n%s", input)
+	}
+	if strings.Contains(chainBody(t, script, "output"), "cg:syn-flood") {
+		t.Fatal("the new-connection ceiling must only exist on input")
+	}
+}

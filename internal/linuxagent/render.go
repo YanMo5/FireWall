@@ -95,6 +95,20 @@ func Render(p platform.CompiledPolicy) (string, error) {
 		if p.Stateful {
 			b.WriteString("\t\tct state established,related accept\n")
 		}
+		// Anti-abuse baseline. These are unconditional platform protections, not
+		// policy: they cannot be expressed per rule and they must not be switched
+		// off by a policy change, so they sit next to the stateful shortcut.
+		//
+		//   invalid: packets that match no connection and no state are dropped
+		//            instead of falling through to the default action, which would
+		//            let a malformed-packet flood reach the ruleset at all.
+		//   syn: one global ceiling on new-connection rate. A host forwarding a
+		//        SYN flood to a local service would otherwise spend its connection
+		//        table on packets the policy is about to reject anyway.
+		b.WriteString("\t\tct state invalid drop comment \"cg:invalid\"\n")
+		if chain.name == "input" {
+			b.WriteString("\t\ttcp flags & (fin|syn|rst|ack) == syn ct state new limit rate over 200/second burst 400 packets drop comment \"cg:syn-flood\"\n")
+		}
 		for _, r := range p.Rules {
 			if r.Direction != "both" && r.Direction != chain.direction {
 				continue
