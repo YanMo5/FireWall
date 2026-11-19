@@ -1,0 +1,35 @@
+{
+  "apiVersion": "firewall/v1",
+  "kind": "Policy",
+  "metadata": {
+    "name": "baseline-host",
+    "version": 1
+  },
+  "spec": {
+    "defaultAction": "deny",
+    "rules": [
+      {
+        "id": "allow-admin-ssh",
+        "priority": 100,
+        "direction": "inbound",
+        "action": "allow",
+        "protocol": "tcp",
+        "source": "10.0.0.0/8",
+        "destination": "0.0.0.0/0",
+        "port": "22",
+        "log": true
+      },
+      {
+        "id": "allow-dns-egress",
+        "priority": 200,
+        "direction": "outbound",
+        "action": "allow",
+        "protocol": "udp",
+        "source": "0.0.0.0/0",
+        "destination": "0.0.0.0/0",
+        "port": "53",
+        "log": false
+      }
+    ]
+  }
+}

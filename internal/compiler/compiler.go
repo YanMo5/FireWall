@@ -1,0 +1,133 @@
+// Package compiler turns a validated unified policy into a platform artefact.
+//
+// Two guarantees are established here rather than in the agents:
+//   - determinism: rule order is derived from (priority, declaration order) by
+//     policy.SortedRules, so Linux and Windows cannot disagree on ordering;
+//   - semantic equivalence: both targets attach the same SemanticFingerprint,
+//     which is a digest of behaviour only (see internal/semantic).
+package compiler
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/crossguard/crossguard/internal/platform"
+	"github.com/crossguard/crossguard/internal/policy"
+	"github.com/crossguard/crossguard/internal/semantic"
+)
+
+// weightBase is the starting WFP weight. Weights decrease with rule order so
+// that "published order" and "evaluation order" agree on both platforms.
+const weightBase = 1_000_000
+
+// Compile is the single entry point used by the engine and by the semantic
+// contract test.
+func Compile(target platform.Target, p policy.Policy) (platform.CompiledPolicy, error) {
+	switch target {
+	case platform.TargetLinux:
+		return Linux(p)
+	case platform.TargetWindows:
+		return WFP(p)
+	default:
+		return platform.CompiledPolicy{}, fmt.Errorf("compiler: unsupported target %q", target)
+	}
+}
+
+// Linux compiles for nftables. The process dimension is rejected instead of
+// silently dropped: dropping it would make the Linux host more permissive than
+// the policy says, which is the exact failure L3 exists to prevent.
+func Linux(p policy.Policy) (platform.CompiledPolicy, error) {
+	if vs := p.Validate(); len(vs) > 0 {
+		return platform.CompiledPolicy{}, vs
+	}
+	if policy.HasProcessRules(p) {
+		return platform.CompiledPolicy{}, policy.Violations{{
+			Code:    policy.CodePlatformUnsupported,
+			Layer:   "L3",
+			Field:   "spec.rules[].process",
+			Message: "the linux target (nftables) cannot match on process in this release; the policy was refused rather than applied with weaker semantics",
+		}}
+	}
+	if policy.HasUserRules(p) {
+		return platform.CompiledPolicy{}, policy.Violations{{
+			Code:    policy.CodePlatformUnsupported,
+			Layer:   "L3",
+			Field:   "spec.rules[].user",
+			Message: "the linux target has no user dimension (no meta skuid in this release); the policy was refused rather than applied with weaker semantics",
+		}}
+	}
+	return build(platform.TargetLinux, p)
+}
+
+// WFP compiles for the Windows Filtering Platform. Process matching is
+// supported through ALE_APP_ID and carried in CompiledRule.Process.
+//
+// The user dimension is modelled but has no WFP filter condition in this
+// release, so a policy using it is refused instead of silently broadened.
+func WFP(p policy.Policy) (platform.CompiledPolicy, error) {
+	if vs := p.Validate(); len(vs) > 0 {
+		return platform.CompiledPolicy{}, vs
+	}
+	if policy.HasUserRules(p) {
+		return platform.CompiledPolicy{}, policy.Violations{{
+			Code:    policy.CodePlatformUnsupported,
+			Layer:   "L3",
+			Field:   "spec.rules[].user",
+			Message: "the windows target does not carry a user SID condition yet; the policy was refused rather than applied with weaker semantics",
+		}}
+	}
+	return build(platform.TargetWindows, p)
+}
+
+func build(target platform.Target, p policy.Policy) (platform.CompiledPolicy, error) {
+	cp := platform.CompiledPolicy{
+		PolicyName: p.Metadata.Name,
+		Version:    p.Metadata.Version,
+		Platform:   target,
+		Default:    string(p.Spec.DefaultAction),
+		// Connection tracking is part of the contract on both platforms: nftables
+		// renders `ct state established,related accept`, WFP relies on its ALE
+		// stateful layers. Modelling it explicitly keeps the fixture honest.
+		Stateful: true,
+	}
+
+	order := policy.SortedRules(p)
+	cp.Rules = make([]platform.CompiledRule, 0, len(order))
+	for i, idx := range order {
+		r := p.Spec.Rules[idx]
+		m, err := r.Match()
+		if err != nil {
+			// Unreachable: Validate already normalised every rule.
+			return platform.CompiledPolicy{}, policy.Violations{{
+				Code: policy.CodeInvalidValue, Layer: "L1", RuleID: r.ID, Message: err.Error(),
+			}}
+		}
+		cr := platform.CompiledRule{
+			ID:          r.ID,
+			Priority:    r.Priority,
+			Direction:   string(r.Direction),
+			Action:      string(r.Action),
+			Protocol:    string(r.Protocol),
+			Source:      m.Src.String(),
+			Destination: m.Dst.String(),
+			Process:     m.Process,
+			Log:         r.Log,
+			PortAny:     m.Port.Any,
+		}
+		if !m.Port.Any {
+			cr.PortMin, cr.PortMax = int(m.Port.Min), int(m.Port.Max)
+		}
+		if target == platform.TargetWindows {
+			cr.Weight = weightBase - uint64(i)
+		}
+		cp.Rules = append(cp.Rules, cr)
+	}
+
+	canonical, err := json.Marshal(p)
+	if err != nil {
+		return platform.CompiledPolicy{}, fmt.Errorf("compiler: canonicalise policy: %w", err)
+	}
+	cp.SourceChecksum = semantic.Checksum(canonical)
+	cp.SemanticFingerprint = semantic.Fingerprint(cp)
+	return cp, nil
+}

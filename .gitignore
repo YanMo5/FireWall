@@ -1,0 +1,30 @@
+# build output
+/bin/
+/dist/
+/out/
+*.exe
+*.test
+coverage.out
+coverage.html
+coverage.txt
+cover*.out
+
+# local runtime artefacts (never committed: they describe a host's live state)
+*.nft.local
+candidate.nft
+rollback.nft
+*.snapshot.json
+
+# local toolchain / editor
+/.toolchain/
+/.idea/
+.vscode/
+
+# Windows driver build output (MSBuild, see driver/wfp/cgcallout.vcxproj)
+/driver/wfp/build/
+*.sys
+*.cat
+*.pdb
+*.obj
+*.etl
+

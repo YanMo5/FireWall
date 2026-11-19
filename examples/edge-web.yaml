@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=../schemas/firewall-v1.schema.json
+#
+# Human-facing mirror of examples/edge-web.json. The CLI decodes strictly
+# (unknown fields are errors) and speaks JSON only, so this file must stay
+# byte-equivalent in meaning to the .json next to it; internal/policy's
+# TestExamplesStayInSync enforces that the rule ids agree.
+apiVersion: firewall/v1
+kind: Policy
+metadata:
+  name: edge-web
+  version: 3
+spec:
+  # Explicit, never implied. deny keeps the host closed when the management
+  # plane is unreachable.
+  defaultAction: deny
+  rules:
+    - id: allow-ssh-admin
+      priority: 100
+      direction: inbound
+      action: allow
+      protocol: tcp
+      source: 198.51.100.0/24
+      destination: any
+      port: "22"
+      log: true
+    - id: allow-https
+      priority: 110
+      direction: inbound
+      action: allow
+      protocol: tcp
+      source: any
+      destination: any
+      port: "443"
+      log: false
+    - id: allow-dns-out
+      priority: 120
+      direction: outbound
+      action: allow
+      protocol: udp
+      source: any
+      destination: any
+      port: "53"
+      log: false

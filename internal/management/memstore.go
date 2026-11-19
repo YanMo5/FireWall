@@ -1,0 +1,550 @@
+package management
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/crossguard/crossguard/internal/platform"
+)
+
+// MemoryStore is the in-memory Store implementation: used by tests and by
+// single-node installs where the audit trail is shipped to a SIEM.
+//
+// It is deliberately strict about the two invariants the PostgreSQL schema enforces
+// in SQL: policy names are unique, and a policy status may only move along an edge of
+// transitions. A test that passes here therefore passes on the real store, not just
+// on a friendlier one.
+type MemoryStore struct {
+	mu       sync.RWMutex
+	now      func() time.Time
+	users    map[string]User
+	policies map[string]Policy
+	// versions is keyed by policy id; index i holds version i+1.
+	versions map[string][]PolicyVersion
+	agents   map[string]Agent
+	// assignments is agentID -> policyID -> row.
+	assignments map[string]map[string]AgentPolicy
+	logs        []LogEntry
+	audit       []AuditEntry
+	seq         int64
+	logSeq      int64
+}
+
+// MemoryStore satisfies the port.
+var _ Store = (*MemoryStore)(nil)
+
+// NewMemoryStore builds an empty store. now may be nil (time.Now is used).
+func NewMemoryStore(now func() time.Time) *MemoryStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &MemoryStore{
+		now:         now,
+		users:       make(map[string]User),
+		policies:    make(map[string]Policy),
+		versions:    make(map[string][]PolicyVersion),
+		agents:      make(map[string]Agent),
+		assignments: make(map[string]map[string]AgentPolicy),
+	}
+}
+
+// transitions lists the allowed policy status edges. "applied" is unreachable
+// except from "applying", and "applying" only from a state that has passed L4: the
+// state machine, not the handlers, is what enforces the gate order.
+var transitions = map[PolicyStatus][]PolicyStatus{
+	PolicyDraft:      {PolicyValidated, PolicyDryRunOK, PolicyDraft},
+	PolicyValidated:  {PolicyDryRunOK, PolicyValidated, PolicyDraft},
+	PolicyDryRunOK:   {PolicyApplying, PolicyDryRunOK, PolicyDraft},
+	PolicyApplying:   {PolicyApplied, PolicyAborted, PolicyApplying},
+	PolicyApplied:    {PolicyRolledBack, PolicyDraft, PolicyApplied},
+	PolicyAborted:    {PolicyApplying, PolicyDryRunOK, PolicyRolledBack, PolicyDraft, PolicyAborted},
+	PolicyRolledBack: {PolicyApplying, PolicyDryRunOK, PolicyDraft, PolicyRolledBack},
+}
+
+// canTransition reports whether from->to is a legal status change.
+func canTransition(from, to PolicyStatus) bool {
+	if from == to {
+		return true
+	}
+	for _, allowed := range transitions[from] {
+		if allowed == to {
+			return true
+		}
+	}
+	return false
+}
+
+// cursor encoding. Offsets are fine for an in-memory store; the PostgreSQL
+// implementation uses a keyset cursor and the API contract ("an opaque string you
+// pass back") is identical.
+func encodeCursor(offset int) string {
+	if offset <= 0 {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(offset)))
+}
+
+func decodeCursor(cursor string) (int, error) {
+	if cursor == "" {
+		return 0, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return 0, invalidArg("invalid cursor")
+	}
+	n, err := strconv.Atoi(string(raw))
+	if err != nil || n < 0 {
+		return 0, invalidArg("invalid cursor")
+	}
+	return n, nil
+}
+
+// clonePolicy copies a row so callers cannot mutate stored state through the slices
+// it contains.
+func clonePolicy(p Policy) Policy {
+	if p.Targets != nil {
+		p.Targets = append([]platform.Target{}, p.Targets...)
+	}
+	return p
+}
+
+// CreateUser implements Store.
+func (m *MemoryStore) CreateUser(ctx context.Context, u User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[u.Username]; ok {
+		return fmt.Errorf("%w: user %q already exists", ErrConflict, u.Username)
+	}
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = m.now()
+	}
+	m.users[u.Username] = u
+	return nil
+}
+
+// UserByUsername implements Store.
+func (m *MemoryStore) UserByUsername(ctx context.Context, username string) (User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	u, ok := m.users[username]
+	if !ok {
+		// The caller must still burn a password verification to keep the timing
+		// indistinguishable from a wrong password; that is handleLogin's job.
+		return User{}, fmt.Errorf("%w: user %q", ErrNotFound, username)
+	}
+	return u, nil
+}
+
+// MarkLogin implements Store.
+func (m *MemoryStore) MarkLogin(ctx context.Context, userID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, u := range m.users {
+		if u.ID == userID {
+			t := at
+			u.LastLoginAt = &t
+			m.users[name] = u
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: user %q", ErrNotFound, userID)
+}
+
+// ListPolicies implements Store. Rows are sorted by name then id so paging is
+// stable across calls.
+func (m *MemoryStore) ListPolicies(ctx context.Context, f PolicyFilter) ([]Policy, string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	name := strings.ToLower(strings.TrimSpace(f.Name))
+	all := make([]Policy, 0, len(m.policies))
+	for _, p := range m.policies {
+		if f.Status != "" && p.Status != f.Status {
+			continue
+		}
+		if name != "" && !strings.Contains(strings.ToLower(p.Name), name) {
+			continue
+		}
+		all = append(all, clonePolicy(p))
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Name != all[j].Name {
+			return all[i].Name < all[j].Name
+		}
+		return all[i].ID < all[j].ID
+	})
+	return pagePolicies(all, f.Limit, f.Cursor)
+}
+
+// pagePolicies slices one page and returns the cursor of the next one.
+func pagePolicies(all []Policy, limit int, cursor string) ([]Policy, string, error) {
+	offset, err := decodeCursor(cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset >= len(all) {
+		return []Policy{}, "", nil
+	}
+	end := offset + limit
+	next := ""
+	if end < len(all) {
+		next = encodeCursor(end)
+	} else {
+		end = len(all)
+	}
+	return all[offset:end], next, nil
+}
+
+// PolicyByID implements Store.
+func (m *MemoryStore) PolicyByID(ctx context.Context, id string) (Policy, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p, ok := m.policies[id]
+	if !ok {
+		return Policy{}, fmt.Errorf("%w: policy %q", ErrNotFound, id)
+	}
+	return clonePolicy(p), nil
+}
+
+// PolicyByName implements Store.
+func (m *MemoryStore) PolicyByName(ctx context.Context, name string) (Policy, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.policies {
+		if p.Name == name {
+			return clonePolicy(p), nil
+		}
+	}
+	return Policy{}, fmt.Errorf("%w: policy %q", ErrNotFound, name)
+}
+
+// CreatePolicy implements Store.
+func (m *MemoryStore) CreatePolicy(ctx context.Context, p Policy, v PolicyVersion) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.policies[p.ID]; ok {
+		return fmt.Errorf("%w: policy id %q already exists", ErrConflict, p.ID)
+	}
+	for _, existing := range m.policies {
+		if existing.Name == p.Name {
+			return fmt.Errorf("%w: policy name %q is already used by %s", ErrConflict, p.Name, existing.ID)
+		}
+	}
+	if p.Version != 1 {
+		return fmt.Errorf("%w: a new policy starts at version 1, got %d", ErrConflict, p.Version)
+	}
+	v.Version = 1
+	v.PolicyID = p.ID
+	m.policies[p.ID] = clonePolicy(p)
+	m.versions[p.ID] = []PolicyVersion{v}
+	return nil
+}
+
+// UpdatePolicy implements Store.
+func (m *MemoryStore) UpdatePolicy(ctx context.Context, p Policy, v PolicyVersion) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.policies[p.ID]
+	if !ok {
+		return fmt.Errorf("%w: policy %q", ErrNotFound, p.ID)
+	}
+	if p.Version != cur.Version+1 {
+		// A lost update: someone else advanced the head between the read and the
+		// write. Refusing is the only option that keeps version numbers gapless.
+		return fmt.Errorf("%w: policy %q is at version %d, cannot write version %d",
+			ErrConflict, p.ID, cur.Version, p.Version)
+	}
+	for _, existing := range m.policies {
+		if existing.Name == p.Name && existing.ID != p.ID {
+			return fmt.Errorf("%w: policy name %q is already used by %s", ErrConflict, p.Name, existing.ID)
+		}
+	}
+	v.Version = p.Version
+	v.PolicyID = p.ID
+	m.policies[p.ID] = clonePolicy(p)
+	m.versions[p.ID] = append(m.versions[p.ID], v)
+	return nil
+}
+
+// SetPolicyStatus implements Store.
+func (m *MemoryStore) SetPolicyStatus(ctx context.Context, id string, from, to PolicyStatus) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.policies[id]
+	if !ok {
+		return fmt.Errorf("%w: policy %q", ErrNotFound, id)
+	}
+	if cur.Status != from {
+		return fmt.Errorf("%w: policy %q is %s, expected %s", ErrConflict, id, cur.Status, from)
+	}
+	if !canTransition(from, to) {
+		return fmt.Errorf("%w: policy %q cannot move from %s to %s", ErrConflict, id, from, to)
+	}
+	cur.Status = to
+	cur.UpdatedAt = m.now()
+	m.policies[id] = cur
+	return nil
+}
+
+// RecordValidation implements Store.
+func (m *MemoryStore) RecordValidation(ctx context.Context, policyID string, version int, v Validation) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows, ok := m.versions[policyID]
+	if !ok || version < 1 || version > len(rows) {
+		return fmt.Errorf("%w: policy %q version %d", ErrNotFound, policyID, version)
+	}
+	if v.RunAt.IsZero() {
+		v.RunAt = m.now()
+	}
+	rows[version-1].Validation = string(mustJSON(v))
+	return nil
+}
+
+// PolicyVersion implements Store.
+func (m *MemoryStore) PolicyVersion(ctx context.Context, policyID string, version int) (PolicyVersion, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rows, ok := m.versions[policyID]
+	if !ok || version < 1 || version > len(rows) {
+		return PolicyVersion{}, fmt.Errorf("%w: policy %q version %d", ErrNotFound, policyID, version)
+	}
+	return rows[version-1], nil
+}
+
+// ListPolicyVersions implements Store. Newest first: the head is what callers look
+// at, and the history is read to answer "what changed".
+func (m *MemoryStore) ListPolicyVersions(ctx context.Context, policyID string) ([]PolicyVersion, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rows, ok := m.versions[policyID]
+	if !ok {
+		return nil, fmt.Errorf("%w: policy %q", ErrNotFound, policyID)
+	}
+	out := make([]PolicyVersion, 0, len(rows))
+	for i := len(rows) - 1; i >= 0; i-- {
+		out = append(out, rows[i])
+	}
+	return out, nil
+}
+
+// ListAgents implements Store.
+func (m *MemoryStore) ListAgents(ctx context.Context) ([]Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Agent, 0, len(m.agents))
+	for _, a := range m.agents {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// AgentByID implements Store.
+func (m *MemoryStore) AgentByID(ctx context.Context, id string) (Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, ok := m.agents[id]
+	if !ok {
+		return Agent{}, fmt.Errorf("%w: agent %q", ErrNotFound, id)
+	}
+	return a, nil
+}
+
+// UpsertAgent records a heartbeat. It is not part of Store because the REST API
+// never writes agent rows; the ingest listener does.
+func (m *MemoryStore) UpsertAgent(ctx context.Context, a Agent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a.EnrolledAt.IsZero() {
+		a.EnrolledAt = m.now()
+	}
+	m.agents[a.ID] = a
+	return nil
+}
+
+// UpsertAgentPolicy implements Store.
+func (m *MemoryStore) UpsertAgentPolicy(ctx context.Context, ap AgentPolicy) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.agents[ap.AgentID]; !ok {
+		return fmt.Errorf("%w: agent %q", ErrNotFound, ap.AgentID)
+	}
+	if byPolicy, ok := m.assignments[ap.AgentID]; ok {
+		byPolicy[ap.PolicyID] = ap
+		return nil
+	}
+	m.assignments[ap.AgentID] = map[string]AgentPolicy{ap.PolicyID: ap}
+	return nil
+}
+
+// AgentPolicy implements Store.
+func (m *MemoryStore) AgentPolicy(ctx context.Context, agentID, policyID string) (AgentPolicy, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ap, ok := m.assignments[agentID][policyID]
+	if !ok {
+		return AgentPolicy{}, fmt.Errorf("%w: assignment %s -> %s", ErrNotFound, agentID, policyID)
+	}
+	return ap, nil
+}
+
+// ListAgentPolicies implements Store.
+func (m *MemoryStore) ListAgentPolicies(ctx context.Context, agentID string) ([]AgentPolicy, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]AgentPolicy, 0, len(m.assignments[agentID]))
+	for _, ap := range m.assignments[agentID] {
+		out = append(out, ap)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PolicyID < out[j].PolicyID })
+	return out, nil
+}
+
+// AppendLogs implements Store. IDs are assigned here so an ingest retry cannot
+// reorder already-stored verdicts.
+func (m *MemoryStore) AppendLogs(ctx context.Context, entries []LogEntry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range entries {
+		m.logSeq++
+		e.ID = m.logSeq
+		m.logs = append(m.logs, e)
+	}
+	return nil
+}
+
+// ListLogs implements Store.
+func (m *MemoryStore) ListLogs(ctx context.Context, f LogFilter) ([]LogEntry, string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	filtered := make([]LogEntry, 0, len(m.logs))
+	for _, e := range m.logs {
+		if f.AgentID != "" && e.AgentID != f.AgentID {
+			continue
+		}
+		if f.Policy != "" && e.Policy != f.Policy {
+			continue
+		}
+		if f.Action != "" && !strings.EqualFold(e.Action, f.Action) {
+			continue
+		}
+		if f.RuleID != "" && e.RuleID != f.RuleID {
+			continue
+		}
+		if !f.From.IsZero() || !f.To.IsZero() {
+			ts, err := time.Parse(time.RFC3339, e.Timestamp)
+			if err != nil {
+				// An unparseable timestamp cannot be proven to be inside the
+				// window, so it is excluded rather than guessed at.
+				continue
+			}
+			if !f.From.IsZero() && ts.Before(f.From) {
+				continue
+			}
+			if !f.To.IsZero() && ts.After(f.To) {
+				continue
+			}
+		}
+		filtered = append(filtered, e)
+	}
+	offset, err := decodeCursor(f.Cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset >= len(filtered) {
+		return []LogEntry{}, "", nil
+	}
+	end := offset + limit
+	next := ""
+	if end < len(filtered) {
+		next = encodeCursor(end)
+	} else {
+		end = len(filtered)
+	}
+	return filtered[offset:end], next, nil
+}
+
+// AppendAudit implements Store. The chain is sealed under the write lock, so two
+// concurrent requests cannot both claim the same sequence number.
+func (m *MemoryStore) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var prev AuditEntry
+	if n := len(m.audit); n > 0 {
+		prev = m.audit[n-1]
+	}
+	m.seq++
+	sealed := sealAudit(e, prev, m.seq, m.now(), newResourceID("aud"))
+	m.audit = append(m.audit, sealed)
+	return sealed, nil
+}
+
+// ListAudit implements Store.
+func (m *MemoryStore) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	filtered := make([]AuditEntry, 0, len(m.audit))
+	for _, e := range m.audit {
+		if f.Actor != "" && !strings.EqualFold(e.ActorName, f.Actor) && e.ActorID != f.Actor {
+			continue
+		}
+		if f.Action != "" && e.Action != f.Action {
+			continue
+		}
+		if f.Outcome != "" && e.Outcome != f.Outcome {
+			continue
+		}
+		if f.Resource != "" && e.ResourceType != f.Resource && e.ResourceID != f.Resource {
+			continue
+		}
+		if !f.From.IsZero() && e.Time.Before(f.From) {
+			continue
+		}
+		if !f.To.IsZero() && e.Time.After(f.To) {
+			continue
+		}
+		filtered = append(filtered, e)
+	}
+	offset, err := decodeCursor(f.Cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if offset >= len(filtered) {
+		return []AuditEntry{}, "", nil
+	}
+	end := offset + limit
+	next := ""
+	if end < len(filtered) {
+		next = encodeCursor(end)
+	} else {
+		end = len(filtered)
+	}
+	return filtered[offset:end], next, nil
+}
+
+// VerifyAudit implements Store by walking the whole chain, not just the requested
+// page: a break before the window is exactly what an attacker would hide.
+func (m *MemoryStore) VerifyAudit(ctx context.Context) (AuditVerify, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rows := make([]AuditEntry, len(m.audit))
+	copy(rows, m.audit)
+	return VerifyChain(rows), nil
+}

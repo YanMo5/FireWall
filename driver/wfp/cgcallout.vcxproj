@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KMDF callout driver project. Structure mirrors the WDK "Kernel Mode Driver,
+  Empty (KMDF)" template; the only project-specific parts are the file lists and
+  KMDF 1.15 (matches cgcallout.inf's Parameters\Wdf\KmdfLibraryVersion).
+
+  Build (Developer Command Prompt with WDK 10 installed):
+      msbuild driver\wfp\cgcallout.vcxproj /p:Configuration=Release /p:Platform=x64
+  Test build with the fault-injection hooks and CG_IOCTL_TEST_ABORT_FLOW:
+      msbuild driver\wfp\cgcallout.vcxproj /p:Configuration=Release /p:Platform=x64 ^
+              /p:PreprocessorDefinitions="CG_FAULT_INJECT;%(PreprocessorDefinitions)"
+-->
+<Project DefaultTargets="Build" ToolsVersion="12.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{9E0F3D24-5C1A-4F6B-9E77-2E5B6C0D14A1}</ProjectGuid>
+    <TemplateGuid>{497e31cb-056b-4f31-abb8-1e73db256d87}</TemplateGuid>
+    <RootNamespace>cgcallout</RootNamespace>
+    <MinimumVisualStudioVersion>12.0</MinimumVisualStudioVersion>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <KMDF_VERSION_MAJOR>1</KMDF_VERSION_MAJOR>
+    <KMDF_VERSION_MINOR>15</KMDF_VERSION_MINOR>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration" Condition="'$(Configuration)' == 'Debug'">
+    <TargetVersion>Windows10</TargetVersion>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
+    <ConfigurationType>Driver</ConfigurationType>
+    <DriverType>KMDF</DriverType>
+    <DriverTargetPlatform>Desktop</DriverTargetPlatform>
+  </PropertyGroup>
+  <PropertyGroup Label="Configuration" Condition="'$(Configuration)' == 'Release'">
+    <TargetVersion>Windows10</TargetVersion>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
+    <ConfigurationType>Driver</ConfigurationType>
+    <DriverType>KMDF</DriverType>
+    <DriverTargetPlatform>Desktop</DriverTargetPlatform>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props"
+            Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')"
+            Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <TargetName>cgcallout</TargetName>
+    <OutDir>$(ProjectDir)build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)build\obj\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <!-- /W4 + SDL: Driver Verifier and HLK pre-check both assume the driver
+           was built with the WDK defaults plus static analysis. -->
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <EnablePREfast>true</EnablePREfast>
+      <!-- NTDDI_VERSION pins the API surface to Windows 10 1809 (RS5), the
+           floor declared by cgcallout.inf; FWPS_CALLOUT3/FWPS_FILTER3 and the
+           Fwpm*0 engine APIs used here are gated on it. -->
+      <PreprocessorDefinitions>NTDDI_VERSION=0x0A000006;_WIN32_WINNT=0x0A00;_WIN64;AMD64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="cgdriver.c" />
+    <ClCompile Include="cgclassify.c" />
+    <ClCompile Include="cgpend.c" />
+    <ClCompile Include="cglog.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="cgcallout.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <Inf Include="cgcallout.inf" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets" />
+</Project>

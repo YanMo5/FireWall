@@ -1,0 +1,344 @@
+{
+  "fixtureVersion": "1",
+  "description": "CrossGuard cross-platform semantic contract. Every case is compiled with the production compiler for both targets; every packet must receive the same verdict from the nftables model and the WFP model. Rejected cases prove that a policy the platforms would resolve differently is refused at compile time instead of being applied with platform-specific meaning.",
+  "cases": [
+    {
+      "id": "default-deny-allowlist",
+      "rationale": "Fail-closed baseline: only the explicitly listed services are reachable, everything else hits the default deny.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "edge-web", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-https", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "443", "log": false },
+            { "id": "allow-http", "priority": 110, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "80", "log": false },
+            { "id": "allow-dns-out", "priority": 120, "direction": "outbound", "action": "allow", "protocol": "udp", "source": "any", "destination": "any", "port": "53", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "https-in", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 443, "state": "new", "expect": { "action": "allow", "ruleId": "allow-https" } },
+        { "id": "http-in", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 80, "state": "new", "expect": { "action": "allow", "ruleId": "allow-http" } },
+        { "id": "ssh-in", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 22, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "dns-out", "direction": "outbound", "protocol": "udp", "src": "192.0.2.5", "dst": "203.0.113.53", "dport": 53, "state": "new", "expect": { "action": "allow", "ruleId": "allow-dns-out" } },
+        { "id": "dns-in", "direction": "inbound", "protocol": "udp", "src": "203.0.113.53", "dst": "192.0.2.5", "dport": 53, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "ssh-established", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 22, "state": "established", "expect": { "action": "allow", "ruleId": "established" } }
+      ]
+    },
+    {
+      "id": "specific-allow-then-broad-deny",
+      "rationale": "A narrow exception in front of a broad deny must keep the same precedence on both platforms, which is what priority-ordered weights guarantee.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "telnet-exception", "version": 2 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-telnet-noc", "priority": 90, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "203.0.113.0/24", "destination": "any", "port": "23", "log": true },
+            { "id": "deny-telnet", "priority": 100, "direction": "inbound", "action": "deny", "protocol": "tcp", "source": "any", "destination": "any", "port": "23", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "telnet-from-noc", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.9", "dst": "192.0.2.5", "dport": 23, "state": "new", "expect": { "action": "allow", "ruleId": "allow-telnet-noc" } },
+        { "id": "telnet-from-elsewhere", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.9", "dst": "192.0.2.5", "dport": 23, "state": "new", "expect": { "action": "deny", "ruleId": "deny-telnet" } },
+        { "id": "telnet-established", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.9", "dst": "192.0.2.5", "dport": 23, "state": "established", "expect": { "action": "allow", "ruleId": "established" } }
+      ]
+    },
+    {
+      "id": "icmp-and-udp-separation",
+      "rationale": "A protocol without L4 ports (icmp) and a port-scoped udp rule must not leak into each other, in either direction.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "mixed-proto", "version": 7 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-ping", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "icmp", "source": "any", "destination": "any", "port": "any", "log": false },
+            { "id": "allow-dns-out", "priority": 110, "direction": "outbound", "action": "allow", "protocol": "udp", "source": "any", "destination": "any", "port": "53", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "ping-in", "direction": "inbound", "protocol": "icmp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 0, "state": "new", "expect": { "action": "allow", "ruleId": "allow-ping" } },
+        { "id": "udp53-out", "direction": "outbound", "protocol": "udp", "src": "192.0.2.5", "dst": "203.0.113.53", "dport": 53, "state": "new", "expect": { "action": "allow", "ruleId": "allow-dns-out" } },
+        { "id": "udp53-in", "direction": "inbound", "protocol": "udp", "src": "203.0.113.53", "dst": "192.0.2.5", "dport": 53, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "tcp53-out", "direction": "outbound", "protocol": "tcp", "src": "192.0.2.5", "dst": "203.0.113.53", "dport": 53, "state": "new", "expect": { "action": "deny", "ruleId": "" } }
+      ]
+    },
+    {
+      "id": "cidr-boundary-overlap",
+      "rationale": "Two adjacent /25 halves must split exactly at the 127/128 boundary. A matcher that compares 'start of range' or uses a signed octet would leak the neighbour's traffic; both models must agree on the two edge addresses.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "cidr-edges", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-lower-half", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "203.0.113.0/25", "destination": "any", "port": "443", "log": false },
+            { "id": "allow-upper-half", "priority": 110, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "203.0.113.128/25", "destination": "any", "port": "8443", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "lower-first-addr", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.0", "dst": "192.0.2.5", "dport": 443, "state": "new", "expect": { "action": "allow", "ruleId": "allow-lower-half" } },
+        { "id": "lower-last-addr", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.127", "dst": "192.0.2.5", "dport": 443, "state": "new", "expect": { "action": "allow", "ruleId": "allow-lower-half" } },
+        { "id": "upper-first-addr-not-lower", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.128", "dst": "192.0.2.5", "dport": 443, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "upper-first-addr", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.128", "dst": "192.0.2.5", "dport": 8443, "state": "new", "expect": { "action": "allow", "ruleId": "allow-upper-half" } },
+        { "id": "upper-last-addr", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.255", "dst": "192.0.2.5", "dport": 8443, "state": "new", "expect": { "action": "allow", "ruleId": "allow-upper-half" } },
+        { "id": "lower-last-addr-not-upper", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.127", "dst": "192.0.2.5", "dport": 8443, "state": "new", "expect": { "action": "deny", "ruleId": "" } }
+      ]
+    },
+    {
+      "id": "port-range-endpoints",
+      "rationale": "An inclusive 8000-8080 range must accept both endpoints and reject their immediate neighbours. Off-by-one handling of the upper bound is a classic divergence between a length-based and a comparison-based matcher.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "port-range", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-app-range", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "8000-8080", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "below-min", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 7999, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "at-min", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 8000, "state": "new", "expect": { "action": "allow", "ruleId": "allow-app-range" } },
+        { "id": "inside", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 8040, "state": "new", "expect": { "action": "allow", "ruleId": "allow-app-range" } },
+        { "id": "at-max", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 8080, "state": "new", "expect": { "action": "allow", "ruleId": "allow-app-range" } },
+        { "id": "above-max", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 8081, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "udp-same-port", "direction": "inbound", "protocol": "udp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 8000, "state": "new", "expect": { "action": "deny", "ruleId": "" } }
+      ]
+    },
+    {
+      "id": "state-timing-reconnect",
+      "rationale": "Connection-tracking timing: an established flow is admitted by the stateful shortcut even when no rule allows its port, but once the flow is torn down a new connection on that port must hit the policy again. Neither platform may keep a stale allowance alive as a permanent hole.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "state-timing", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-ssh", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "22", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "connect-allowed", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 22, "state": "new", "expect": { "action": "allow", "ruleId": "allow-ssh" } },
+        { "id": "established-allowed", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 22, "state": "established", "expect": { "action": "allow", "ruleId": "established" } },
+        { "id": "pre-existing-flow-established", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 23, "state": "established", "expect": { "action": "allow", "ruleId": "established" } },
+        { "id": "after-teardown-new-connection", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 23, "state": "new", "expect": { "action": "deny", "ruleId": "" } }
+      ]
+    },
+    {
+      "id": "fragmented-subsequent-fail-closed",
+      "rationale": "Only the first fragment carries the L4 header. A later fragment must not satisfy a port condition, otherwise a sender could bypass a port-based allow by fragmenting; an already established flow is still admitted by the stateful shortcut, which is the documented reassembly behaviour on both platforms.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "fragments", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-https-out", "priority": 100, "direction": "outbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "443", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "first-fragment", "direction": "outbound", "protocol": "tcp", "src": "192.0.2.5", "dst": "203.0.113.10", "dport": 443, "state": "new", "fragment": "first", "expect": { "action": "allow", "ruleId": "allow-https-out" } },
+        { "id": "subsequent-fragment", "direction": "outbound", "protocol": "tcp", "src": "192.0.2.5", "dst": "203.0.113.10", "dport": 443, "state": "new", "fragment": "subsequent", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "subsequent-fragment-established", "direction": "outbound", "protocol": "tcp", "src": "192.0.2.5", "dst": "203.0.113.10", "dport": 443, "state": "established", "fragment": "subsequent", "expect": { "action": "allow", "ruleId": "established" } }
+      ]
+    },
+    {
+      "id": "direction-both-expansion",
+      "rationale": "A direction=both rule must cover inbound and outbound identically, and a narrower inbound-only deny must stay inside its own direction instead of leaking into outbound traffic.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "both-directions", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-https-both", "priority": 100, "direction": "both", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "443", "log": false },
+            { "id": "deny-admin-inbound", "priority": 110, "direction": "inbound", "action": "deny", "protocol": "tcp", "source": "any", "destination": "any", "port": "8443", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "https-inbound", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 443, "state": "new", "expect": { "action": "allow", "ruleId": "allow-https-both" } },
+        { "id": "https-outbound", "direction": "outbound", "protocol": "tcp", "src": "192.0.2.5", "dst": "198.51.100.10", "dport": 443, "state": "new", "expect": { "action": "allow", "ruleId": "allow-https-both" } },
+        { "id": "admin-inbound", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 8443, "state": "new", "expect": { "action": "deny", "ruleId": "deny-admin-inbound" } },
+        { "id": "admin-outbound-not-denied", "direction": "outbound", "protocol": "tcp", "src": "192.0.2.5", "dst": "198.51.100.10", "dport": 8443, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "http-inbound", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 80, "state": "new", "expect": { "action": "deny", "ruleId": "" } }
+      ]
+    },
+    {
+      "id": "src-and-dst-conjunctive",
+      "rationale": "Source and destination are an AND, not an OR: a rule that names both must not admit a packet that matches only one of them. A broad deny behind it proves the miss falls through instead of being silently allowed.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "src-and-dst", "version": 3 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-db-from-app", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "10.0.0.0/8", "destination": "192.0.2.0/24", "port": "3306", "log": false },
+            { "id": "deny-db-anywhere", "priority": 110, "direction": "inbound", "action": "deny", "protocol": "tcp", "source": "any", "destination": "any", "port": "3306", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "app-to-db", "direction": "inbound", "protocol": "tcp", "src": "10.1.2.3", "dst": "192.0.2.9", "dport": 3306, "state": "new", "expect": { "action": "allow", "ruleId": "allow-db-from-app" } },
+        { "id": "app-to-wrong-dst", "direction": "inbound", "protocol": "tcp", "src": "10.1.2.3", "dst": "198.51.100.9", "dport": 3306, "state": "new", "expect": { "action": "deny", "ruleId": "deny-db-anywhere" } },
+        { "id": "wrong-src-to-db", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.5", "dst": "192.0.2.9", "dport": 3306, "state": "new", "expect": { "action": "deny", "ruleId": "deny-db-anywhere" } },
+        { "id": "app-to-db-wrong-port", "direction": "inbound", "protocol": "tcp", "src": "10.1.2.3", "dst": "192.0.2.9", "dport": 3307, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "app-to-db-established", "direction": "inbound", "protocol": "tcp", "src": "10.1.2.3", "dst": "192.0.2.9", "dport": 3306, "state": "established", "expect": { "action": "allow", "ruleId": "established" } }
+      ]
+    },
+    {
+      "id": "host-prefix-precedence",
+      "rationale": "A /32 exception in front of a /24 deny must cover exactly one address: the neighbouring hosts must still hit the deny, which is where a sloppy longest-prefix or start-of-range comparison leaks.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "host-prefix", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-admin-host", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "203.0.113.7/32", "destination": "any", "port": "22", "log": true },
+            { "id": "deny-ssh-subnet", "priority": 110, "direction": "inbound", "action": "deny", "protocol": "tcp", "source": "203.0.113.0/24", "destination": "any", "port": "22", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "admin-host", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.7", "dst": "192.0.2.5", "dport": 22, "state": "new", "expect": { "action": "allow", "ruleId": "allow-admin-host" } },
+        { "id": "lower-neighbour", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.6", "dst": "192.0.2.5", "dport": 22, "state": "new", "expect": { "action": "deny", "ruleId": "deny-ssh-subnet" } },
+        { "id": "upper-neighbour", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.8", "dst": "192.0.2.5", "dport": 22, "state": "new", "expect": { "action": "deny", "ruleId": "deny-ssh-subnet" } },
+        { "id": "outside-subnet", "direction": "inbound", "protocol": "tcp", "src": "203.0.114.7", "dst": "192.0.2.5", "dport": 22, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "admin-host-wrong-port", "direction": "inbound", "protocol": "tcp", "src": "203.0.113.7", "dst": "192.0.2.5", "dport": 23, "state": "new", "expect": { "action": "deny", "ruleId": "" } }
+      ]
+    },
+    {
+      "id": "port-space-endpoints",
+      "rationale": "The port selector is a uint16: 0 and 65535 are the legal endpoints and must be honoured without an off-by-one or a signed comparison, while the protocol condition still separates udp from tcp on the same port.",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "port-edges", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-port-zero", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "0", "log": false },
+            { "id": "allow-port-max", "priority": 110, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "65535", "log": false }
+          ]
+        }
+      },
+      "packets": [
+        { "id": "port-zero", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 0, "state": "new", "expect": { "action": "allow", "ruleId": "allow-port-zero" } },
+        { "id": "port-max", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 65535, "state": "new", "expect": { "action": "allow", "ruleId": "allow-port-max" } },
+        { "id": "port-one", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 1, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "port-max-minus-one", "direction": "inbound", "protocol": "tcp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 65534, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "port-zero-udp", "direction": "inbound", "protocol": "udp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 0, "state": "new", "expect": { "action": "deny", "ruleId": "" } },
+        { "id": "port-max-udp", "direction": "inbound", "protocol": "udp", "src": "198.51.100.10", "dst": "192.0.2.5", "dport": 65535, "state": "new", "expect": { "action": "deny", "ruleId": "" } }
+      ]
+    }
+  ],
+  "rejectedCases": [
+    {
+      "id": "equal-priority-conflict",
+      "rationale": "nftables would honour the first rule, WFP lets a block beat a permit at equal weight; the only honest outcome is a compile-time rejection.",
+      "target": "both",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "conflict", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-ssh", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "22" },
+            { "id": "deny-ssh", "priority": 100, "direction": "inbound", "action": "deny", "protocol": "tcp", "source": "any", "destination": "any", "port": "22" }
+          ]
+        }
+      },
+      "expectCodes": ["semantics.priority_conflict"]
+    },
+    {
+      "id": "ipv6-unsupported",
+      "rationale": "The MVP renders `ip saddr` and WFP V4 layers only; accepting IPv6 would silently weaken or diverge.",
+      "target": "both",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "ipv6", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-v6-ssh", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "2001:db8::/32", "destination": "any", "port": "22" }
+          ]
+        }
+      },
+      "expectCodes": ["schema.unsupported_address_family"]
+    },
+    {
+      "id": "process-rule-on-linux",
+      "rationale": "Process matching exists on Windows (ALE_APP_ID) but not in an nftables-only agent; the linux target must refuse the policy rather than drop the selector.",
+      "target": "linux",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "process-policy", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-curl-out", "priority": 100, "direction": "outbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "443", "process": "/usr/bin/curl" }
+          ]
+        }
+      },
+      "expectCodes": ["semantics.platform_unsupported"]
+    },
+    {
+      "id": "user-rule-unimplemented",
+      "rationale": "The user dimension is modelled and validated at L1/L2 so tooling can round-trip it, but neither data plane carries a user condition in this release. Both targets must refuse the policy instead of compiling a rule that applies to every user (a silent widening).",
+      "target": "both",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "user-policy", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-svc-out", "priority": 100, "direction": "outbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "443", "user": "svc_payments" }
+          ]
+        }
+      },
+      "expectCodes": ["semantics.platform_unsupported"]
+    },
+    {
+      "id": "port-above-uint16",
+      "rationale": "65536 does not fit the uint16 port selector. Accepting it would truncate to 0 (either silently or via a wrap), so both targets must refuse the policy at L1 instead of compiling a rule that describes a different port.",
+      "target": "both",
+      "policy": {
+        "apiVersion": "firewall/v1",
+        "kind": "Policy",
+        "metadata": { "name": "port-overflow", "version": 1 },
+        "spec": {
+          "defaultAction": "deny",
+          "rules": [
+            { "id": "allow-bad-port", "priority": 100, "direction": "inbound", "action": "allow", "protocol": "tcp", "source": "any", "destination": "any", "port": "65536" }
+          ]
+        }
+      },
+      "expectCodes": ["schema.invalid_port"]
+    }
+  ],
+  "knownDivergences": []
+}

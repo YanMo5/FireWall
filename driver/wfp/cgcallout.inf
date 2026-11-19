@@ -1,0 +1,84 @@
+;
+; cgcallout.inf -- CrossGuard WFP callout driver (KMDF, non-PnP legacy service).
+;
+; AI_CONTEXT.md 11.2: the INF must state the supported OS range explicitly.
+; The decoration "NTamd64.10.0...17763" means: major 10, minor 0, any product
+; type, build >= 17763 (Windows 10 1809 / Windows Server 2019) and newer, and
+; nothing else. There is deliberately no undecorated [DefaultInstall] section,
+; so an older OS cannot silently claim support -- the WFP layers and the KMDF
+; 1.15 contract used by this driver both assume 17763+.
+;
+; The driver is a legacy kernel service, not a PnP function driver, so this INF
+; installs a service and a file rather than a device instance.
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %Provider%
+CatalogFile = cgcallout.cat
+DriverVer   = 11/19/2026,1.0.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir              = 12
+CgCallout.CopyFiles.NTamd64 = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+cgcallout.sys = 1,,
+
+;
+; ---- Windows 10 1809 (17763) / Windows Server 2019 and later --------------
+;
+[DefaultInstall.NTamd64.10.0...17763]
+CopyFiles  = CgCallout.CopyFiles.NTamd64
+AddService = CgCallout,%SPSVCINST_ASSOCSERVICE%,CgCallout.Service
+
+[DefaultInstall.NTamd64.10.0...17763.Services]
+AddService = CgCallout,%SPSVCINST_ASSOCSERVICE%,CgCallout.Service
+
+[CgCallout.CopyFiles.NTamd64]
+cgcallout.sys
+
+;
+; Demand start on purpose: the agent starts the driver as part of the safe-apply
+; protocol and can stop it again, so a boot-start service (which cannot be
+; rolled back by an agent that lost the management channel) is wrong here.
+;
+[CgCallout.Service]
+DisplayName   = %ServiceName%
+Description   = %ServiceDesc%
+ServiceType   = 1            ; SERVICE_KERNEL_DRIVER
+StartType     = 3            ; SERVICE_DEMAND_START
+ErrorControl  = 1            ; SERVICE_ERROR_NORMAL
+ServiceBinary = %12%\cgcallout.sys
+AddReg        = CgCallout.Service.Reg
+
+[CgCallout.Service.Reg]
+HKLM,SYSTEM\CurrentControlSet\Services\CgCallout\Parameters,AbiVersion,0x00010001,1
+; Non-PnP KMDF drivers get their framework version from Parameters\Wdf; without
+; this value the Wdf loader cannot bind Wdf01000.sys to the driver.
+HKLM,SYSTEM\CurrentControlSet\Services\CgCallout\Parameters\Wdf,KmdfLibraryVersion,0x00000000,"1.15"
+
+;
+; ---- Uninstall -------------------------------------------------------------
+;
+[DefaultUninstall.NTamd64.10.0...17763]
+DelFiles = CgCallout.CopyFiles.NTamd64
+
+[DefaultUninstall.NTamd64.10.0...17763.Services]
+DelService = CgCallout,0x00000200   ; SPSVCINST_STOPSERVICE
+
+;
+; ---- Strings ---------------------------------------------------------------
+;
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+SPSVCINST_STOPSERVICE  = 0x00000200
+Provider    = "CrossGuard"
+DiskName    = "CrossGuard WFP Callout Driver"
+ServiceName = "CrossGuard WFP Callout"
+ServiceDesc = "Enforces CrossGuard policy on the Windows Filtering Platform ALE authorisation layers."

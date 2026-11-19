@@ -1,0 +1,43 @@
+{
+  "apiVersion": "firewall/v1",
+  "kind": "Policy",
+  "metadata": { "name": "edge-web", "version": 3 },
+  "spec": {
+    "defaultAction": "deny",
+    "rules": [
+      {
+        "id": "allow-ssh-admin",
+        "priority": 100,
+        "direction": "inbound",
+        "action": "allow",
+        "protocol": "tcp",
+        "source": "198.51.100.0/24",
+        "destination": "any",
+        "port": "22",
+        "log": true
+      },
+      {
+        "id": "allow-https",
+        "priority": 110,
+        "direction": "inbound",
+        "action": "allow",
+        "protocol": "tcp",
+        "source": "any",
+        "destination": "any",
+        "port": "443",
+        "log": false
+      },
+      {
+        "id": "allow-dns-out",
+        "priority": 120,
+        "direction": "outbound",
+        "action": "allow",
+        "protocol": "udp",
+        "source": "any",
+        "destination": "any",
+        "port": "53",
+        "log": false
+      }
+    ]
+  }
+}

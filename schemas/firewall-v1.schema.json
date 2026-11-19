@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crossguard.dev/schemas/firewall-v1.schema.json",
+  "title": "CrossGuard unified policy (firewall/v1)",
+  "description": "L1 shape layer of the policy model. It constrains structure, enumerations and selector syntax; value-range questions that need arithmetic (CIDR prefix math, port range ordering, priority overlap) are enforced by internal/policy and reported as schema.* violation codes. A document must pass BOTH: the schema for shape, Validate() for meaning. apiVersion/kind are const so a typo can never be interpreted as a different document type.",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": { "const": "firewall/v1" },
+    "kind": { "const": "Policy" },
+    "metadata": { "$ref": "#/$defs/metadata" },
+    "spec": { "$ref": "#/$defs/spec" }
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object",
+      "required": ["name", "version"],
+      "additionalProperties": false,
+      "description": "name is the stable identity; version is monotonic and is the rollback target.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,62})$",
+          "description": "DNS-label style: lower case, digits and dashes, at most 63 characters."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic. Rollback restores a previously confirmed version, so 0 is not a valid target."
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "required": ["defaultAction", "rules"],
+      "additionalProperties": false,
+      "properties": {
+        "defaultAction": {
+          "enum": ["allow", "deny"],
+          "description": "Must be declared explicitly: a security device may not invent a default. deny is the only recommended value; the platform does not silently apply it."
+        },
+        "rules": {
+          "type": "array",
+          "minItems": 1,
+          "description": "An empty list would mean 'default action only', which is a policy the review process cannot reason about.",
+          "items": { "$ref": "#/$defs/rule" }
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "required": ["id", "priority", "direction", "action", "protocol", "source", "destination"],
+      "additionalProperties": false,
+      "description": "port and log are optional; an omitted port means 'any', an omitted log means 'no logging'. process/user are extension slots: their cross-platform satisfiability is decided at L3, never silently dropped.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$",
+          "description": "Stable identifier used in logs, audit events and violation reports."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Lower is evaluated first. Equal priority + overlapping match set + different action is rejected at L2 because nftables (first match) and WFP (block beats permit at equal weight) would disagree."
+        },
+        "direction": {
+          "enum": ["inbound", "outbound", "both"],
+          "description": "both expands to two rules in the compiled artefact; the semantic fingerprint hashes the expanded form."
+        },
+        "action": { "enum": ["allow", "deny"] },
+        "protocol": {
+          "enum": ["tcp", "udp", "icmp", "any"],
+          "description": "any means 'no protocol condition'. icmp and any cannot carry a port condition."
+        },
+        "source": { "$ref": "#/$defs/address" },
+        "destination": { "$ref": "#/$defs/address" },
+        "port": { "$ref": "#/$defs/port" },
+        "log": { "type": "boolean" },
+        "process": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260,
+          "description": "Flow-birth executable identity (absolute image path or basename). Windows maps it to ALE_APP_ID; the linux target refuses it at L3 in this release, so a policy using it is not portable today."
+        },
+        "user": {
+          "type": "string",
+          "pattern": "^([A-Za-z_][A-Za-z0-9_.-]{0,31}|S-1-[0-9-]{1,20})$",
+          "description": "Reserved extension slot: user name or Windows SID. Modelled and validated at L1/L2, refused at L3 until both data planes implement it (fail-closed rather than ignored)."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "protocol": { "enum": ["icmp", "any"] } }, "required": ["protocol"] },
+          "then": {
+            "properties": { "port": { "const": "any" } },
+            "description": "Only tcp/udp carry L4 ports; a port on icmp/any would be silently meaningless on both platforms."
+          }
+        }
+      ]
+    },
+    "address": {
+      "description": "\"any\" (case-insensitive), a bare IPv4 address, or an IPv4 CIDR. IPv6 is rejected because neither the nftables renderer nor the WFP V4 layers can honour it; accepting it would create the divergence L3 exists to prevent.",
+      "anyOf": [
+        { "const": "any" },
+        { "const": "ANY" },
+        { "type": "string", "pattern": "^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(/(3[0-2]|[12]?[0-9]))?$" }
+      ]
+    },
+    "port": {
+      "description": "\"any\", a single port, or an inclusive range \"min-max\" with min <= max. Endpoints are constrained to 1..65535 here; a reversed range is caught by internal/policy (schema.invalid_port).",
+      "anyOf": [
+        { "const": "any" },
+        { "const": "ANY" },
+        { "type": "string", "pattern": "^(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$" },
+        {
+          "type": "string",
+          "pattern": "^(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})-(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$"
+        }
+      ]
+    }
+  }
+}
+

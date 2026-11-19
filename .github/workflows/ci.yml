@@ -1,0 +1,140 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  # The gate that decides whether the product's safety claims still hold.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would rewrite:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: vet
+        run: go vet ./...
+
+      - name: build (linux)
+        run: go build ./...
+
+      - name: build (windows, cross)
+        run: GOOS=windows GOARCH=amd64 go build ./...
+
+      - name: test -race
+        run: go test -race ./...
+
+      # Parsers and the compile pipeline must survive hostile input. The seed
+      # corpora also run inside `go test ./...`; this step adds a bounded
+      # mutation window so a panic introduced by a PR surfaces in that PR.
+      # See docs/test-plan.md 3.3 / P7.
+      - name: fuzz smoke (bounded)
+        run: |
+          go test -run '^$' -fuzz '^FuzzParseAddress$' -fuzztime=20s ./internal/policy/
+          go test -run '^$' -fuzz '^FuzzParsePort$' -fuzztime=20s ./internal/policy/
+          go test -run '^$' -fuzz '^FuzzParseFingerprint$' -fuzztime=20s ./internal/linuxagent/
+          go test -run '^$' -fuzz '^FuzzFixtureLoad$' -fuzztime=20s ./internal/semantic/
+          go test -run '^$' -fuzz '^FuzzCompilePolicy$' -fuzztime=20s ./internal/semantic/
+
+      - name: upload failing fuzz corpus
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus
+          path: 'internal/**/testdata/fuzz/**'
+          if-no-files-found: ignore
+
+      # Red line #1 and the cross-platform contract are the two invariants that
+      # must never regress silently, so they are also run as named CI steps.
+      - name: architecture red lines
+        run: go test -count=1 -v ./internal/archtest/
+
+      - name: semantic contract fixture
+        run: go test -count=1 -v ./internal/semantic/
+
+      # L3 is a differential preflight, not a runtime comparison: the same
+      # policy is compiled for both targets and sampled along its own decision
+      # boundaries. Any diff fails the build; there is no "known difference"
+      # allow-list for matrix findings.
+      - name: L3 differential sampling
+        run: go test -count=1 -v -run 'Matrix' ./internal/semantic/
+
+      # The publish gate as an operator runs it: L1/L2 then L3 on both shipped
+      # examples. A non-zero exit means the example may not be published.
+      - name: publish gate (examples)
+        run: |
+          go build -o /tmp/crossguard ./cmd/crossguard
+          /tmp/crossguard preflight -f examples/linux-baseline.json > /dev/null
+          /tmp/crossguard preflight -f examples/edge-web.json > /dev/null
+
+  # Per-package coverage gate: 70% floor on every package that carries logic.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: coverage gate (>=70% per package)
+        run: |
+          set -euo pipefail
+          go test -coverprofile=coverage.out ./... | tee coverage.txt
+          awk '/^ok/ {
+                 for (i = 1; i <= NF; i++) {
+                   # "coverage: [no statements]" (archtest) is not a percentage;
+                   # only real numbers are gated.
+                   if ($i == "coverage:" && $(i + 1) ~ /^[0-9]+\.[0-9]+%$/) {
+                     v = $(i + 1); sub(/%/, "", v); pkg = $2
+                     printf "%-62s %6s%%\n", pkg, v
+                     if (v + 0 < 70) { printf "::error::%s coverage %s%% is below the 70%% floor\n", pkg, v; bad = 1 }
+                   }
+                 }
+               }
+               END { exit bad }' coverage.txt
+      - name: upload coverage profile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-profile
+          path: coverage.out
+          if-no-files-found: ignore
+
+  # The Windows agent must at least compile and pass its tests on a real Windows
+  # host; the WFP driver itself is exercised only in a signed lab build.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: build
+        run: go build ./...
+
+      - name: vet
+        run: go vet ./...
+
+      - name: test
+        run: go test ./...

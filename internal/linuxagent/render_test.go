@@ -1,0 +1,241 @@
+package linuxagent
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crossguard/crossguard/internal/compiler"
+	"github.com/crossguard/crossguard/internal/platform"
+	"github.com/crossguard/crossguard/internal/policy"
+)
+
+func samplePolicy() policy.Policy {
+	return policy.Policy{
+		APIVersion: policy.APIVersionV1,
+		Kind:       policy.KindPolicy,
+		Metadata:   policy.Metadata{Name: "edge-web", Version: 3},
+		Spec: policy.Spec{
+			DefaultAction: policy.ActionDeny,
+			Rules: []policy.Rule{
+				{ID: "allow-https", Priority: 100, Direction: policy.DirectionInbound, Action: policy.ActionAllow,
+					Protocol: policy.ProtoTCP, Source: "any", Destination: "any", Port: "443", Log: true},
+				{ID: "allow-dns", Priority: 200, Direction: policy.DirectionOutbound, Action: policy.ActionAllow,
+					Protocol: policy.ProtoUDP, Source: "any", Destination: "any", Port: "53"},
+				{ID: "allow-ntp", Priority: 300, Direction: policy.DirectionBoth, Action: policy.ActionAllow,
+					Protocol: policy.ProtoUDP, Source: "any", Destination: "any", Port: "123"},
+			},
+		},
+	}
+}
+
+func compiledLinux(t *testing.T) platform.CompiledPolicy {
+	t.Helper()
+	cp, err := compiler.Compile(platform.TargetLinux, samplePolicy())
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	return cp
+}
+
+func TestRenderRefusesUnsafeInput(t *testing.T) {
+	cp := compiledLinux(t)
+	cp.SemanticFingerprint = ""
+	if _, err := Render(cp); err == nil {
+		t.Fatal("an unfingerprinted policy must not be rendered")
+	}
+
+	cp = compiledLinux(t)
+	cp.Default = "reject"
+	if _, err := Render(cp); err == nil {
+		t.Fatal("an unknown default action must not be rendered")
+	}
+}
+
+// TestRenderNeverFlushesWholeRuleset is the single most important renderer
+// assertion: `flush ruleset` would delete unrelated host rules and could leave an
+// allow-everything state behind if a later statement failed.
+func TestRenderNeverFlushesWholeRuleset(t *testing.T) {
+	script, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(script, "flush ruleset") {
+		t.Fatal("the rendered script must never flush the whole ruleset")
+	}
+	if !strings.Contains(script, "destroy table inet "+TableName) {
+		t.Fatalf("the script must only destroy its own table:\n%s", script)
+	}
+	for _, foreign := range []string{"table ip ", "table inet filter", "iptables"} {
+		if strings.Contains(script, foreign) {
+			t.Fatalf("the script touches a foreign object %q:\n%s", foreign, script)
+		}
+	}
+}
+
+func TestRenderStructure(t *testing.T) {
+	script, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	for _, want := range []string{
+		"table inet " + TableName,
+		"cg:policy=edge-web cg:version=3 " + FingerprintMarker + "=sha256:",
+		"type filter hook input priority 0; policy drop;",
+		"type filter hook output priority 0; policy drop;",
+		"type filter hook forward priority 0; policy drop;",
+		"ct state established,related accept",
+		`iif "lo" accept`,
+		`oif "lo" accept`,
+		"chain " + MarkerChain,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("rendered script missing %q:\n%s", want, script)
+		}
+	}
+	if !strings.Contains(script, "dport 443") {
+		t.Errorf("https rule not rendered:\n%s", script)
+	}
+	if !strings.Contains(script, "dport 53") {
+		t.Errorf("dns rule not rendered:\n%s", script)
+	}
+	if !strings.Contains(script, "log prefix") {
+		t.Errorf("logging annotation not rendered:\n%s", script)
+	}
+	if !strings.Contains(script, `comment "id=allow-https prio=100"`) {
+		t.Errorf("rule comment not rendered:\n%s", script)
+	}
+}
+
+func TestRenderPlacesRulesInMatchingChains(t *testing.T) {
+	script, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	input := chainBody(t, script, "input")
+	output := chainBody(t, script, "output")
+
+	if !strings.Contains(input, "dport 443") {
+		t.Error("inbound rule must be in the input chain")
+	}
+	if strings.Contains(input, "dport 53") {
+		t.Error("outbound-only rule must not leak into the input chain")
+	}
+	if !strings.Contains(output, "dport 53") {
+		t.Error("outbound rule must be in the output chain")
+	}
+	if !strings.Contains(input, "dport 123") || !strings.Contains(output, "dport 123") {
+		t.Error("a both-direction rule must be rendered in both chains")
+	}
+}
+
+func chainBody(t *testing.T, script, name string) string {
+	t.Helper()
+	start := strings.Index(script, "\tchain "+name+" {")
+	if start < 0 {
+		t.Fatalf("chain %s not found", name)
+	}
+	rest := script[start:]
+	end := strings.Index(rest, "\n\t}\n")
+	if end < 0 {
+		t.Fatalf("chain %s is not terminated", name)
+	}
+	return rest[:end]
+}
+
+func TestRenderIsDeterministic(t *testing.T) {
+	a, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	b, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if a != b {
+		t.Fatal("rendering the same compiled policy twice produced different output")
+	}
+}
+
+func TestParseFingerprint(t *testing.T) {
+	cp := compiledLinux(t)
+	script, err := Render(cp)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	// The candidate file carries the marker in its header, so the file itself can
+	// be audited without asking the kernel.
+	got, err := ParseFingerprint(script)
+	if err != nil {
+		t.Fatalf("ParseFingerprint(candidate): %v", err)
+	}
+	if got != cp.SemanticFingerprint {
+		t.Fatalf("parsed %q, want %q", got, cp.SemanticFingerprint)
+	}
+
+	// On a live host the marker is a rule comment, which `nft list ruleset`
+	// prints quoted, as part of the rule. This is the form CheckDrift actually
+	// sees, and the form a file-comment parser would miss.
+	listing := "table inet " + TableName + " {\n" +
+		"\tchain " + MarkerChain + " {\n" +
+		"\t\treturn comment \"" + FingerprintMarker + "=" + cp.SemanticFingerprint + "\"\n" +
+		"\t}\n}\n"
+	got, err = ParseFingerprint(listing)
+	if err != nil {
+		t.Fatalf("ParseFingerprint(listing): %v", err)
+	}
+	if got != cp.SemanticFingerprint {
+		t.Fatalf("parsed %q from a live listing, want %q", got, cp.SemanticFingerprint)
+	}
+
+	if _, err := ParseFingerprint("table inet other { }"); err == nil {
+		t.Fatal("a ruleset without the marker must be reported as unmanaged")
+	}
+}
+
+// TestFingerprintMarkerIsPersistedAsRuleComment is the anti-regression test for
+// the drift-detection hole found in review: the marker used to exist only as a
+// `#` comment in the candidate file, and `nft list ruleset` never prints those,
+// so CheckDrift could not work on a real host while the fake runner hid it.
+func TestFingerprintMarkerIsPersistedAsRuleComment(t *testing.T) {
+	cp := compiledLinux(t)
+	script, err := Render(cp)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body := chainBody(t, script, MarkerChain)
+
+	want := `comment "` + FingerprintMarker + "=" + cp.SemanticFingerprint + `"`
+	if !strings.Contains(body, want) {
+		t.Fatalf("marker chain must carry a rule comment %s so `nft list ruleset` keeps it:\n%s", want, body)
+	}
+	for _, hooked := range []string{"hook", "type filter", "policy "} {
+		if strings.Contains(body, hooked) {
+			t.Fatalf("marker chain must be inert (no %q), it carries data only:\n%s", hooked, body)
+		}
+	}
+	// Nothing may jump to or goto the marker chain: it must never be traversed,
+	// otherwise the marker rule would sit in the packet path.
+	for _, edge := range []string{"jump " + MarkerChain, "goto " + MarkerChain} {
+		if strings.Contains(script, edge) {
+			t.Fatalf("marker chain must never be traversed, found %q:\n%s", edge, script)
+		}
+	}
+}
+
+func TestFormatOnActive(t *testing.T) {
+	cases := map[string]string{
+		"5m0s":   "5min",
+		"90s":    "90s",
+		"1500ms": "1500ms",
+	}
+	for in, want := range cases {
+		d, err := time.ParseDuration(in)
+		if err != nil {
+			t.Fatalf("parse %s: %v", in, err)
+		}
+		if got := formatOnActive(d); got != want {
+			t.Fatalf("formatOnActive(%s) = %q, want %q", in, got, want)
+		}
+	}
+}
