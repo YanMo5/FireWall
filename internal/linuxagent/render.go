@@ -189,13 +189,21 @@ func ParseFingerprint(listing string) (string, error) {
 		if idx < 0 {
 			continue
 		}
-		value := strings.TrimLeft(line[idx+len(key):], `"`)
-		// Stop at the closing quote of a listing comment, at whitespace, or at
-		// the punctuation nft may print after a value.
-		if end := strings.IndexAny(value, "\" \t;,}]\r\n"); end >= 0 {
+		// The value is what immediately follows the marker, optionally behind one
+		// opening quote (the cg:fingerprint="..." form some tools print). It is never
+		// trimmed: a space or control byte there means this occurrence is not a
+		// marker value, and skipping the line is the honest answer. Trimming used to
+		// manufacture a fingerprint out of the text after the marker (fuzzing found
+		// cg:fingerprint=\f0 -> "0"), which is how a listing that never matched
+		// could be reported as a matching ruleset.
+		value := line[idx+len(key):]
+		if strings.HasPrefix(value, "\"") {
+			value = value[1:]
+		}
+		if end := strings.IndexAny(value, "\" \t\v\f;,}]\r\n"); end >= 0 {
 			value = value[:end]
 		}
-		if value = strings.TrimSpace(value); value != "" {
+		if value != "" {
 			return value, nil
 		}
 	}

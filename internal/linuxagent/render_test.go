@@ -282,3 +282,27 @@ func TestRenderPinsIPv4AndDropsIPv6(t *testing.T) {
 		}
 	}
 }
+
+// TestParseFingerprintRejectsUnalignedText is the regression for a fuzz finding:
+// the parser used to TrimSpace the value, so "cg:fingerprint=\f0" produced the
+// fingerprint "0" - a listing that never carried a marker value could be reported
+// as a matching ruleset, which is exactly the drift check being wrong in the
+// dangerous direction.
+func TestParseFingerprintRejectsUnalignedText(t *testing.T) {
+	for _, in := range []string{
+		"cg:fingerprint=\f0",
+		"cg:fingerprint=  sha256:x",
+		"cg:fingerprint=\t",
+		"cg:fingerprint=",
+	} {
+		if v, err := ParseFingerprint(in); err == nil {
+			t.Fatalf("ParseFingerprint(%q) = %q, want an error", in, v)
+		}
+	}
+	if v, err := ParseFingerprint("cg:fingerprint=\"sha256:x\" }"); err != nil || v != "sha256:x" {
+		t.Fatalf("quoted form = %q, %v", v, err)
+	}
+	if v, err := ParseFingerprint("return comment \"cg:fingerprint=sha256:abc\""); err != nil || v != "sha256:abc" {
+		t.Fatalf("live form = %q, %v", v, err)
+	}
+}
