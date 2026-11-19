@@ -60,3 +60,9 @@ footer{padding:12px 28px;border-top:1px solid var(--line);color:var(--muted);fon
 .badge.warn{color:var(--warn);border-color:#6b4a12}
 .badge.idle{color:var(--muted)}
 .badge.unknown{color:#5a6b7d}
+.events{list-style:none;margin:0;padding:0;max-height:190px;overflow:auto;font-size:12px}
+.events li{display:flex;gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
+.events li:last-child{border-bottom:0}
+.events li.hint{display:block;color:var(--muted)}
+.ev-time{color:var(--muted);font-variant-numeric:tabular-nums;flex:0 0 auto}
+.ev-kind{flex:0 0 auto;color:var(--tx)}

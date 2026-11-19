@@ -1,6 +1,7 @@
 # CrossGuard 文件地图
 
-- 状态：索引 v1（2026-11-19），与当前工作树一致（`go test ./...` 11 包全绿时的快照）
+- 状态：索引 v1（2026-11-19），与当前工作树一致（`go test ./...` 12 包全绿时的快照：
+  `cmd/crossguard` + 11 个 `internal` 包）
 - 定位：**索引，不是规范**。优先级：代码 > `AI_CONTEXT.md` > `docs/*.md` > 本文件
 - 守护：`internal/archtest/map_test.go` 的 `TestFileMapListsExistingFiles` —— 第 3 节出现的
   每个路径必须真实存在（支持 `*` 通配且至少命中一个文件）；删文件不改地图即 CI 失败，
@@ -176,5 +177,109 @@
 | `internal/archtest/plan_test.go` | 守护 `docs/test-plan.md`：每条 TC 有真实测试或标 `未闭环`、FI-1…FI-6 四要素齐全、引用的测试必须存在 | 引用不存在的测试会直接失败 |
 | `internal/archtest/release_test.go` | 守护 `docs/release-gates.md`（14 条 RG、状态枚举只有两种、证据路径）+ `TestNoSuppressedCIGates`（CI 不得出现 `continue-on-error`、真值短路、`set +e`） | 门禁"软化"会导致发布文档与实现脱节 |
 | `internal/archtest/failure_test.go` | 守护 `docs/failure-injection.md`：8 张卡 7 列齐全、证据列指向 `evidence/`、判据禁"预期正常"、卡必须映射到 13.3 与 G2 | 删卡而散文仍提到会被抓出 |
+| `internal/archtest/map_test.go` | 守护本文件：§3 的路径必须存在（glob 至少命中一个），且 `cmd/`、`internal/` 下的每个 `.go` 必须被列出 | 新增源码文件而不更新 §3 会失败 |
 
+### 3.12 `driver/wfp/` —— WFP callout 驱动（C，需 WDK）
 
+| 文件 | 作用 | 不读会踩的坑 |
+| --- | --- | --- |
+| `driver/wfp/cgcallout.h` | 共享定义：IOCTL 码、状态结构、pool tag、故障注入参数 | 改 IOCTL 结构等于改用户态 ABI，必须同步 `internal/windowsagent` |
+| `driver/wfp/cgdriver.c` | `DriverEntry`、设备与 `FWPM_SESSION_FLAG_DYNAMIC` 会话、IOCTL 分发、卸载 drain | 去掉 DYNAMIC 会话会让重启后残留 filter（FI-06 直接失败） |
+| `driver/wfp/cgclassify.c` | ALE 分类回调：判定放行/阻断，并把待定操作登记进 pending 表 | 判定必须 fail-closed，超时路径不能"默认放行" |
+| `driver/wfp/cgpend.c` | pending 表、`flowDeleteFn` 关联、Rundown Protection、`FwpsCompleteOperation0` 的**唯一**出口 | 在 flowDeleteFn 之外补第二次 complete 就是 UAF（AI_CONTEXT 13.3 第 6 项的根因） |
+| `driver/wfp/cglog.c` | ETW 事件（`cg.pend.*`、`cg.drain.*`） | 事件是 FI-06／FI-07 的唯一判据来源，字段改名等于让证据失效 |
+| `driver/wfp/cgcallout.inf` | 安装 INF | 需 InfVerif + Inf2Cat + WHCP 签名；本机未验证 |
+| `driver/wfp/cgcallout.vcxproj` | WDK 工程文件 | 产物体积与 `/driver/wfp/build/` 已被 `.gitignore` 排除 |
+
+### 3.13 `schemas/` 与 `examples/`
+
+| 文件 | 作用 | 不读会踩的坑 |
+| --- | --- | --- |
+| `schemas/firewall-v1.schema.json` | 策略 v1 的 JSON Schema | 与 `internal/policy/model.go` 必须镜像，否则"文档过、代码崩" |
+| `examples/edge-web.json` | 边缘 Web 场景示例策略 | CI 用它与 `linux-baseline.json` 跑 `preflight` 作为发布门禁 |
+| `examples/linux-baseline.json` | 最小可用 Linux 基线 | 同上；改示例等于改门禁输入 |
+| `examples/edge-web.yaml` | 同一场景的 YAML 表达 | YAML 不是权威格式，转换由 CLI 处理 |
+
+### 3.14 `docs/` 与 `docs/adr/`
+
+| 文件 | 作用 | 不读会踩的坑 |
+| --- | --- | --- |
+| `docs/policy-engine.md` | 策略模型、校验、编译、指纹设计 | 与 `internal/policy`、`internal/compiler` 同步演进 |
+| `docs/linux-agent.md` | nftables 数据面：六步、状态机、产物文件、风险清单 | FI-01／FI-02／FI-03 的判据都引用它的章节号 |
+| `docs/management-api.md` | REST 契约（端点、错误码、RBAC、审计） | 改 API 必须同时改它，否则契约漂移 |
+| `docs/wfp-driver.md` | 驱动架构、pending 竞态、构建与签名、F1-F7 注入场景 | FI-06／FI-07 的步骤来自这里 |
+| `docs/test-plan.md` | 测试分层、执行矩阵、TC 表、FI-1…FI-6、G1-G4 证据现状、缺口清单 | 受 `plan_test.go` 守护；引用测试必须真实存在 |
+| `docs/failure-injection.md` | 8 张失效注入实验卡（7 列）+ 13.3 覆盖 + G2 对应 + 证据规范 + 执行纪律 | 受 `failure_test.go` 守护；编号 FI-01…FI-08 与 test-plan 的 FI-1…FI-6 一一对应 |
+| `docs/release-gates.md` | G4 发布门禁：14 条 RG、P0/P1 漏洞门限、失败处置、回滚包与演练、证据归档 | 受 `release_test.go` 守护；状态只允许 `未闭环`／`已闭环` |
+| `docs/file-map.md` | 本文件：文件地图与变更影响矩阵 | 受 `map_test.go` 守护；§3 的路径必须存在 |
+| `docs/adr/0002-wfp-pend-operation-rundown.md` | ADR：pending 操作与 Rundown Protection 的决策记录 | 改驱动同步逻辑前必须读，否则会重走已被否决的方案 |
+| `docs/adr/0003-management-apply-orchestration.md` | ADR：管理面下发编排（锁、票据、错误码）的决策记录 | 同上（注：无 ADR-0001，编号从 0002 起是事实） |
+
+### 3.15 根文件与 CI
+
+| 文件 | 作用 | 不读会踩的坑 |
+| --- | --- | --- |
+| `AI_CONTEXT.md` | 项目宪法：红线、阶段、G1-G4 定义、13.3 验收清单、14 供应链要求 | 一切文档冲突以它为准；改它等于改验收标准 |
+| `go.mod` | 模块声明，`go 1.23`，**零第三方依赖** | 加依赖必须同步 `go.sum` 与 `release-gates.md` 的 RG-06 证据 |
+| `.github/workflows/ci.yml` | 三个 job：`linux`（gofmt/vet/build/race/fuzz/archtest/契约/门禁）、`coverage`（≥70%/包）、`windows`（build/vet/test） | 禁门禁软化；archtest 在此作为独立步骤运行 |
+| `.gitignore` | 构建产物、本地运行产物、驱动产物 | `candidate.nft`／`rollback.nft` 被排除是有意的：它们描述某台主机的实时状态 |
+| `.gitattributes` | 统一 LF 换行与二进制判定 | 去掉会让 gofmt 在 Windows 上产生假 diff |
+
+## 4. 文档与守护测试的互锁关系
+
+| 被守护的文档 | 守护测试 | 强制内容 |
+| --- | --- | --- |
+| `docs/test-plan.md` | `TestTestPlanIsEvidenceBacked` | 每条 TC 7 列且有真实测试或 `未闭环`；FI-1…FI-6 四要素；引用测试必须存在 |
+| `docs/release-gates.md` | `TestReleaseGatesAreBlocking` | ≥14 条 RG、7 列、状态枚举、6 个 G4 子项全覆盖、证据路径含 `evidence/`、禁"可选/加分" |
+| `.github/workflows/ci.yml` | `TestNoSuppressedCIGates` | 禁 `continue-on-error: true`、真值短路、`set +e`；扫描 0 文件即 fatal |
+| `docs/failure-injection.md` | `TestFailureInjectionCardsAreComplete` | 8 卡 7 列、证据列、判据禁"预期正常"、13.3 与 G2 双向映射一致 |
+| `docs/file-map.md` | `TestFileMapListsExistingFiles` | §3 出现的路径必须存在（`*` 按 glob 至少命中一个）、每行 3 列、`cmd/` 与 `internal/` 下每个 `.go` 都被列出 |
+| 源码红线 | `internal/archtest/arch_test.go` 的多个 Test | ApplyPolicy 单入口、exec 仅限 linuxagent、无 `flush ruleset`、平面隔离、TLS 下限 |
+
+## 5. 本轮（失效注入设计）交付的四个文件
+
+| 文件 | 变化 | 作用 | 谁依赖它 |
+| --- | --- | --- | --- |
+| `docs/failure-injection.md` | 新建（189 行） | 8 张实验卡的唯一权威版本：7 列卡片、预设行为、13.3 覆盖、G2 对应、证据规范、执行纪律 | 执行人照卡做实验；`release-gates.md` §7 的 `fi/` 目录按它生成 |
+| `internal/archtest/failure_test.go` | 新建 | 卡集自检：列数、证据路径、禁用措辞、13.3／G2 双向映射、引用测试必须存在 | CI（`go test ./internal/archtest/`） |
+| `docs/test-plan.md` | 修改 | §2 增 E14（卡集自检）、E12 指向卡集；§4 增指针并修正 FI-1（不再并入重启）与 FI-2（注入作用域）；§7 G2 行改为卡集；§8 增缺口 8（重启 fail-open） | `plan_test.go`、门禁评审 |
+| `docs/release-gates.md` | 修改 | §7 证据目录增 `fi/`，并规定缺 `fi/` 即视为未做失效注入 | `release_test.go`、发布负责人 |
+
+维护规则（两处 FI 编号不要混）：
+
+- `docs/test-plan.md` 的 `FI-1…FI-6` 是**四要素速查版**（注入手段/观测指标/通过判据/失败回退）；
+  实验卡 `FI-01…FI-08` 是**执行版**（多证据列与门禁映射，且含僵死与重启两张新增卡）。
+- 两者判据冲突时以卡集为准；改卡集必须同步 §3（13.3 覆盖）与 §4（G2 对应），否则
+  `TestFailureInjectionCardsAreComplete` 失败。
+
+## 6. 变更影响矩阵（改什么 → 必须同步什么）
+
+| 改动 | 必须同步 | 否则会怎样 |
+| --- | --- | --- |
+| 新增/删除/重命名文件 | 本文件 §3 | `TestFileMapListsExistingFiles` 失败 |
+| 改 `internal/linuxagent/render.go` 的 `rollback.nft` 写法 | `safety_test.go`、`docs/linux-agent.md`、`docs/failure-injection.md` FI-01／FI-03 的手段 | 回滚步骤与文档不一致，现场按文档操作会失败 |
+| 改 `PrepareSafeApply` 的武装顺序或 unit 名 | `plane_test.go`／`safety_test.go`、`linux-agent.md`、FI-02／FI-03 判据 | timer 名或顺序变化会让判据失去锚点 |
+| 改 `internal/management/memstore.go` 为持久化 | `docs/failure-injection.md` FI-04（"离线期审计缺失可接受"的前提变了）、`management-api.md` | 判据建立在错误前提上 |
+| 改驱动 pending 同步（`cgpend.c`） | `docs/adr/0002`、`docs/wfp-driver.md`、FI-07 判据 | ADR 与实际不符，评审失去依据 |
+| 改 IOCTL 结构（`cgcallout.h`） | `internal/windowsagent`、`wfp-driver.md` | 用户态与驱动 ABI 不匹配 |
+| 改策略模型字段 | `schemas/firewall-v1.schema.json`、`semantic` fixture、`policy-engine.md` | G3 契约与 schema 两侧分叉 |
+| 改 REST 端点/错误码 | `docs/management-api.md`、`routes_test.go`、`hardening_test.go` | 契约漂移，CLI 与测试按旧码断言 |
+| 改 CI 步骤或权限 | `docs/release-gates.md` RG 表、`TestNoSuppressedCIGates` | 门禁软化会被抓，但证据链会对不上 |
+| 新增发布门禁项 | `docs/release-gates.md`（RG + G4 映射）、`docs/test-plan.md` §7 | G4 计数与证据目录不一致 |
+
+## 7. 本地目录与已知不一致
+
+| 路径 | 状态 | 说明 |
+| --- | --- | --- |
+| `.audit/` | 本机排除（`.git/info/exclude`），**不在** `.gitignore` | 历史审计输出与临时二进制（含 13MB exe）。换机器/新克隆没有这条排除规则，`git add -A` 可能误提交；建议加入 `.gitignore` 或删除 |
+| `.cache/` | 同上 | 本地 Go 构建缓存指针（`GOCACHE` 指到这里），不属于源码 |
+| `.git/` | 存在 | 当前 HEAD `5461f6b`；工作树有未提交的 `docs/file-map.md` 与 `internal/management/posture*.go` |
+| `evidence/` | 未创建 | 按 `test-plan.md` §9 与 `release-gates.md` §7 在实验执行时生成，不入库前先只读归档 |
+
+已知不一致（写地图时逐条核对过，不猜测）：
+
+1. `internal/platform/dataplane.go` 的包注释曾写 `see armguard.go`，但该文件从未存在（票据在
+   `dataplane.go` 的 `SafetyTicket`，公证在 `guard.go` 的 `notarize`）。写本文件时已顺手修正注释。
+2. `docs/adr/` 从 `0002` 起编号，没有 `0001`：属历史事实，不是丢失文件。
+3. `docs/test-plan.md` 与 `docs/failure-injection.md` 各有一份 FI 编号体系（见 §5 维护规则），
+   这是有意为之，不是重复文档。

@@ -18,6 +18,9 @@ const state = {
   timer: null,
   postureTimer: null,
   posture: null,
+  prevPosture: null,
+  prevTraffic: null,
+  events: [],
   lastAt: null,
 };
 
@@ -127,8 +130,11 @@ async function pollPosture() {
     renderControls(null, errorText(r, '读取防护态势失败'));
     return;
   }
+  var changes = diffPosture(state.prevPosture, r.body);
+  state.prevPosture = r.body;
   state.posture = r.body;
   renderControls(r.body, '');
+  pushEvents(changes);
 }
 
 async function poll() {
@@ -195,6 +201,9 @@ function render(overview) {
 
   renderAgents(agents);
   renderRules(agents);
+  var tchanges = diffTraffic(state.prevTraffic, overview);
+  state.prevTraffic = overview;
+  pushEvents(tchanges);
 }
 
 function renderAgents(agents) {
@@ -336,6 +345,92 @@ function badge(label, state) {
   return span;
 }
 
+var EVENT_CAP = 40;
+
+function pushEvents(items) {
+  if (!items || !items.length) return;
+  var stamp = new Date().toTimeString().substring(0, 8);
+  for (var i = 0; i < items.length; i++) {
+    state.events.unshift({ time: stamp, kind: items[i][0], text: items[i][1] });
+  }
+  if (state.events.length > EVENT_CAP) state.events.length = EVENT_CAP;
+  renderEvents();
+}
+
+function renderEvents() {
+  var list = $('events');
+  while (list.firstChild) list.removeChild(list.firstChild);
+  if (!state.events.length) {
+    var hint = document.createElement('li');
+    hint.className = 'hint';
+    hint.textContent = '等待变化…';
+    list.appendChild(hint);
+    return;
+  }
+  state.events.forEach(function (ev) {
+    var li = document.createElement('li');
+    var t = document.createElement('span');
+    t.className = 'ev-time';
+    t.textContent = ev.time;
+    var k = document.createElement('span');
+    k.className = 'ev-kind';
+    k.textContent = ev.kind;
+    var d = document.createElement('span');
+    d.textContent = ev.text;
+    li.appendChild(t); li.appendChild(k); li.appendChild(d);
+    list.appendChild(li);
+  });
+}
+
+function diffPosture(prev, cur) {
+  var out = [];
+  if (!prev || !cur) return out;
+  if (prev.audit && cur.audit) {
+    if (prev.audit.entries !== cur.audit.entries) out.push(['审计链', '记录 ' + prev.audit.entries + ' → ' + cur.audit.entries + ' 条']);
+    if (prev.audit.ok !== cur.audit.ok) out.push(['审计链', '校验 ' + (prev.audit.ok ? '通过' : '失败') + ' → ' + (cur.audit.ok ? '通过' : '失败')]);
+  }
+  if (prev.access && cur.access) {
+    if (prev.access.deniedLastHour !== cur.access.deniedLastHour) out.push(['拒绝', '近 1 小时 ' + prev.access.deniedLastHour + ' → ' + cur.access.deniedLastHour + ' 次']);
+    if (prev.access.failedLogins !== cur.access.failedLogins) out.push(['登录', '失败数 ' + prev.access.failedLogins + ' → ' + cur.access.failedLogins]);
+    if (prev.access.loginsLastHour !== cur.access.loginsLastHour) out.push(['登录', '总数 ' + prev.access.loginsLastHour + ' → ' + cur.access.loginsLastHour]);
+  }
+  var pm = {};
+  (prev.controls || []).forEach(function (c) { pm[c.id] = c.state; });
+  (cur.controls || []).forEach(function (c) {
+    if (pm[c.id] !== undefined && pm[c.id] !== c.state) out.push([c.name, pm[c.id] + ' → ' + c.state]);
+  });
+  var pk = [['draft', '草稿'], ['validated', '已验证'], ['dryRunOk', 'L4 通过'], ['applied', '已应用'], ['aborted', '已中止'], ['rolledBack', '已回滚']];
+  pk.forEach(function (kv) {
+    if (prev.policies && cur.policies && prev.policies[kv[0]] !== cur.policies[kv[0]]) {
+      out.push(['策略', kv[1] + ' ' + prev.policies[kv[0]] + ' → ' + cur.policies[kv[0]]]);
+    }
+  });
+  var am = {};
+  (prev.agents || []).forEach(function (a) { am[a.agentId] = a; });
+  (cur.agents || []).forEach(function (a) {
+    var old = am[a.agentId];
+    if (!old) { out.push(['主机', '新增 ' + (a.hostname || a.agentId)]); return; }
+    ['health', 'rollback', 'drift', 'policy'].forEach(function (k) {
+      if (old[k] && a[k] && old[k].state !== a[k].state) {
+        out.push([(a.hostname || a.agentId), k + ' ' + old[k].state + ' → ' + a[k].state]);
+      }
+    });
+  });
+  return out;
+}
+
+function diffTraffic(prev, cur) {
+  var out = [];
+  if (!prev || !cur || !prev.fleet || !cur.fleet) return out;
+  var keys = [['allowedPackets', '放行'], ['deniedPackets', '阻断'], ['reporting', '上报主机'], ['dropped', '未上报']];
+  keys.forEach(function (kv) {
+    if (prev.fleet[kv[0]] !== cur.fleet[kv[0]]) {
+      out.push(['规则', kv[1] + ' ' + prev.fleet[kv[0]] + ' → ' + cur.fleet[kv[0]]]);
+    }
+  });
+  return out;
+}
+
 function drawSpark() {
   const canvas = $('spark');
   const ctx = canvas.getContext('2d');
@@ -419,6 +514,7 @@ async function boot() {
   tick();
   setInterval(tick, 1000);
   $('loginForm').addEventListener('submit', onLogin);
+  renderEvents();
   const r = await api('/api/v1/auth/session');
   if (r.status === 200) {
     state.session = r.body;

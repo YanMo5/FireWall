@@ -6,7 +6,8 @@
 // Red line (AI_CONTEXT.md 7, 12.2): ApplyPolicy must never be called directly.
 // Enforcement is twofold and both halves are tested:
 //  1. runtime: ApplyPolicy requires a SafetyTicket notarised by Engine.Apply
-//     (see armguard.go); a hand-built ticket is rejected with ErrApplyWithoutArm;
+//     (see SafetyTicket below and notarize in guard.go); a hand-built ticket
+//     is rejected with ErrApplyWithoutArm;
 //  2. static: internal/archtest fails the build if any caller outside this
 //     package invokes ApplyPolicy.
 package platform
