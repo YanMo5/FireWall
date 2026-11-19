@@ -366,7 +366,18 @@ func (n *NftPlane) timerActive(ctx context.Context) (bool, error) {
 // not verify the result: callers that need proof call timerActive afterwards.
 func (n *NftPlane) disarmTimer(ctx context.Context) error {
 	if _, err := n.run(ctx, n.systemctl, "stop", RollbackTimer); err != nil {
-		return err
+		// A transient unit created by systemd-run is removed from systemd when it
+		// stops, so stopping an already-stopped timer fails with
+		// "Unit nft-rollback.timer not loaded" (exit 5). The state is what
+		// matters, not the exit status: a rollback after a confirmed apply hit
+		// exactly this and used to report "rollback failed" on a healthy host.
+		active, qerr := n.timerActive(ctx)
+		if qerr != nil {
+			return err
+		}
+		if active {
+			return err
+		}
 	}
 	// A failed transient unit stays in "failed" state and would pollute the next
 	// arm; clearing it is best-effort and must not fail the caller.
