@@ -19,6 +19,7 @@ type storeState struct {
 	Assignments map[string]map[string]AgentPolicy `json:"assignments"`
 	Logs        []LogEntry                        `json:"logs"`
 	Audit       []AuditEntry                      `json:"audit"`
+	Hardening   *Hardening                        `json:"hardening,omitempty"`
 	Seq         int64                             `json:"seq"`
 	LogSeq      int64                             `json:"logSeq"`
 }
@@ -27,11 +28,13 @@ type storeState struct {
 func (m *MemoryStore) Snapshot() ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	h := m.hardening
 	st := storeState{
 		Users: toFileUsers(m.users), Policies: m.policies, Versions: m.versions,
 		Agents: m.agents, Assignments: m.assignments,
 		Logs: m.logs, Audit: m.audit, Seq: m.seq, LogSeq: m.logSeq,
 	}
+	st.Hardening = &h
 	return json.Marshal(st)
 }
 
@@ -58,6 +61,11 @@ func LoadSnapshot(data []byte, now func() time.Time) (*MemoryStore, error) {
 		m.assignments = st.Assignments
 	}
 	m.logs, m.audit, m.seq, m.logSeq = st.Logs, st.Audit, st.Seq, st.LogSeq
+	// A snapshot written before the profile existed must fall back to the safe
+	// defaults, never to "everything disabled".
+	if st.Hardening != nil {
+		m.hardening = *st.Hardening
+	}
 	if v := VerifyChain(m.audit); !v.OK {
 		return nil, fmt.Errorf("management: snapshot audit chain is broken: %s", v.Detail)
 	}

@@ -144,3 +144,12 @@ func (s *FileStore) AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, 
 }
 
 var _ Store = (*FileStore)(nil)
+
+// SetHardening persists the protection profile like every other mutation: the
+// next start-up must read back exactly what the operator saved.
+func (s *FileStore) SetHardening(ctx context.Context, h Hardening) error {
+	if err := s.MemoryStore.SetHardening(ctx, h); err != nil {
+		return err
+	}
+	return s.save()
+}
