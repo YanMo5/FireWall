@@ -24,7 +24,9 @@ import (
 func ReadProcNetDev(path string) ([]platform.InterfaceTraffic, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("traffic: open %s: %w", path, err)
+		// os.Open already names the path; wrapping it again produces
+		// "open /x: open /x: ..." in the dashboard row.
+		return nil, fmt.Errorf("traffic: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	return ParseProcNetDev(f)

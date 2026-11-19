@@ -12,10 +12,12 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/crossguard/crossguard/internal/linuxagent"
 	"github.com/crossguard/crossguard/internal/management"
 	"github.com/crossguard/crossguard/internal/platform"
 )
@@ -59,8 +61,13 @@ type serveOptions struct {
 	adminPassword string
 	probeURL      string
 	probeTimeout  time.Duration
-	sessionTTL    time.Duration
-	logger        *slog.Logger
+	// localAgent enrolls the management host itself as an agent: the single-node
+	// deployment where the console and the filtered host are the same machine.
+	localAgent bool
+	// procNetDev overrides the interface counter source (containers, WSL, tests).
+	procNetDev string
+	sessionTTL time.Duration
+	logger     *slog.Logger
 	// listener is injected by tests (and by socket activation); nil means bind addr.
 	listener net.Listener
 }
@@ -114,6 +121,10 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.certFile, "tls-cert", "", "TLS certificate (PEM); required unless -insecure-http")
 	fs.StringVar(&opts.keyFile, "tls-key", "", "TLS private key (PEM); required unless -insecure-http")
 	fs.BoolVar(&opts.insecureHTTP, "insecure-http", false, "serve plaintext HTTP on a loopback address (development only)")
+	fs.BoolVar(&opts.localAgent, "local-agent", false,
+		"enroll this host as an agent and feed the dashboard its live traffic (single-node deployments)")
+	fs.StringVar(&opts.procNetDev, "proc-net-dev", "",
+		"per-interface counter source for -local-agent (default /proc/net/dev)")
 	fs.StringVar(&opts.adminUser, "admin-user", "", "username of the administrator created at first start")
 	password := fs.String("admin-password", "", "bootstrap administrator password (prefer "+adminPasswordEnv+")")
 	fs.StringVar(&opts.probeURL, "probe-url", "",
@@ -164,14 +175,37 @@ func serve(ctx context.Context, opts serveOptions) error {
 	if err != nil {
 		return err
 	}
-	api, err := management.New(management.Config{
+	cfg := management.Config{
 		Store:        store,
 		Planes:       noAgentTransport{},
 		Probe:        probe,
 		ProbeTimeout: opts.probeTimeout,
 		SessionTTL:   opts.sessionTTL,
 		Logger:       log,
-	})
+	}
+	if opts.localAgent {
+		plane, perr := linuxagent.NewNftPlane(linuxagent.Options{
+			Runner:     linuxagent.ExecRunner{},
+			ProcNetDev: opts.procNetDev,
+		})
+		if perr != nil {
+			return perr
+		}
+		local, lerr := enrollLocal(ctx, store)
+		if lerr != nil {
+			return lerr
+		}
+		cfg.Stats = management.AgentStatsFunc(func(ctx context.Context, a management.Agent) (platform.Stats, error) {
+			return plane.GetStats(ctx)
+		})
+		cfg.Traffic = management.AgentTrafficFunc(func(ctx context.Context, a management.Agent) (platform.Traffic, error) {
+			return plane.Traffic(ctx)
+		})
+		go heartbeatLocal(ctx, store, local)
+		log.Info("local agent enrolled", "agent", local.ID, "hostname", local.Hostname)
+	}
+
+	api, err := management.New(cfg)
 	if err != nil {
 		return err
 	}
@@ -190,6 +224,7 @@ func serve(ctx context.Context, opts serveOptions) error {
 	// rather than discovered by an operator whose apply was refused.
 	log.Info("management API listening", "addr", ln.Addr().String(), "tls", opts.tlsEnabled(),
 		"administrator", admin.Username, "store", "memory")
+	log.Info("dashboard served", "path", "/ui")
 	log.Warn("the store is in memory: users, policies and the audit chain are lost on restart")
 	log.Warn("no agent transport is wired in this build: every apply is refused and no host is changed")
 	if opts.probeURL == "" {
@@ -236,6 +271,56 @@ func serve(ctx context.Context, opts serveOptions) error {
 	}
 	log.Info("management API stopped")
 	return nil
+}
+
+// enrollLocal registers the management host itself as an agent. It is the
+// single-node deployment: the box that serves the console is the box being
+// filtered, so its own traffic is the fleet.
+func enrollLocal(ctx context.Context, store *management.MemoryStore) (management.Agent, error) {
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		host = "local"
+	}
+	now := time.Now().UTC()
+	a := management.Agent{
+		ID:         "agt_local",
+		Hostname:   host,
+		OS:         localTarget(),
+		Version:    "dev",
+		Status:     management.AgentOnline,
+		LastSeen:   now,
+		EnrolledAt: now,
+	}
+	if err := store.UpsertAgent(ctx, a); err != nil {
+		return management.Agent{}, fmt.Errorf("enroll local agent: %w", err)
+	}
+	return a, nil
+}
+
+// localTarget maps the build target onto the policy platform vocabulary.
+func localTarget() platform.Target {
+	if runtime.GOOS == "linux" {
+		return platform.TargetLinux
+	}
+	return platform.TargetWindows
+}
+
+// heartbeatLocal keeps the local agent's row fresh. Without it the API would treat
+// the host as stale, refuse applies to it with 423, and the dashboard would show a
+// permanently offline machine.
+func heartbeatLocal(ctx context.Context, store *management.MemoryStore, a management.Agent) {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			a.LastSeen = now.UTC()
+			a.Status = management.AgentOnline
+			_ = store.UpsertAgent(context.Background(), a)
+		}
+	}
 }
 
 // bootstrapAdmin creates the first administrator. There is no default account and

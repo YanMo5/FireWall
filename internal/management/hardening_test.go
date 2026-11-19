@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/crossguard/crossguard/internal/platform"
@@ -353,5 +354,106 @@ func TestAgentTrafficEndpoint(t *testing.T) {
 	status, body = plain.call(http.MethodGet, "/api/v1/agents/agt_1/traffic", nil, admin)
 	if status != http.StatusServiceUnavailable || codeOf(t, body) != CodeNotConfigured {
 		t.Fatalf("unconfigured traffic = %d %v; want 503 %s", status, body, CodeNotConfigured)
+	}
+}
+
+// TestTrafficOverviewAggregates pins the fleet roll-up: a failing or offline host
+// is a row with a reason, not a failed request, and it is counted as "dropped" so
+// "3 of 5 reporting" cannot read as "the other two are idle".
+func TestTrafficOverviewAggregates(t *testing.T) {
+	env := newTestEnv(t, func(c *Config) {
+		c.Traffic = AgentTrafficFunc(func(_ context.Context, a Agent) (platform.Traffic, error) {
+			if a.ID == "agt_bad" {
+				return platform.Traffic{}, errors.New("agent wedged")
+			}
+			return platform.Traffic{Totals: platform.TrafficTotals{
+				RxBytesPerSecond: 1000, TxBytesPerSecond: 500, RxPacketsPerSecond: 10,
+				AllowedPackets: 7, DeniedPackets: 3,
+			}}, nil
+		})
+	})
+	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
+	seedAgent(t, env, "agt_bad", platform.TargetLinux, AgentOnline, 0)
+	seedAgent(t, env, "agt_off", platform.TargetWindows, AgentOffline, 0)
+	viewer := env.token("viewer")
+
+	status, body := env.call(http.MethodGet, "/api/v1/traffic", nil, viewer)
+	if status != http.StatusOK {
+		t.Fatalf("overview = %d %v; want 200", status, body)
+	}
+	fleet, _ := body["fleet"].(map[string]any)
+	if fleet["agents"] != float64(3) || fleet["reporting"] != float64(1) || fleet["dropped"] != float64(2) {
+		t.Fatalf("fleet counters = %v", fleet)
+	}
+	if fleet["rxBytesPerSecond"] != float64(1000) || fleet["txBytesPerSecond"] != float64(500) {
+		t.Fatalf("fleet rates = %v", fleet)
+	}
+	if fleet["allowedPackets"] != float64(7) || fleet["deniedPackets"] != float64(3) {
+		t.Fatalf("fleet verdicts = %v", fleet)
+	}
+
+	rows, _ := body["agents"].([]any)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	withError := 0
+	for _, r := range rows {
+		row, _ := r.(map[string]any)
+		if _, has := row["error"]; has {
+			withError++
+		}
+	}
+	if withError != 2 {
+		t.Fatalf("rows with an error = %d, want 2 (wedged + offline)", withError)
+	}
+}
+
+// TestTrafficOverviewRequiresASampler pins the 503 answer: an unconfigured
+// deployment must not render an empty graph that looks like a quiet fleet.
+func TestTrafficOverviewRequiresASampler(t *testing.T) {
+	env := newTestEnv(t, nil)
+	admin := env.token("admin")
+	status, body := env.call(http.MethodGet, "/api/v1/traffic", nil, admin)
+	if status != http.StatusServiceUnavailable || codeOf(t, body) != CodeNotConfigured {
+		t.Fatalf("unconfigured overview = %d %v; want 503 %s", status, body, CodeNotConfigured)
+	}
+}
+
+// TestDashboardAssetsAreServed pins the big screen: the page and its two assets are
+// public static files, the page's CSP allows only same-origin script and style, and
+// a viewer's browser needs no credential to load the shell (the data call does).
+func TestDashboardAssetsAreServed(t *testing.T) {
+	env := newTestEnv(t, nil)
+	cases := []struct{ path, ctype, want string }{
+		{"/ui", "text/html", "CrossGuard"},
+		{"/ui/app.css", "text/css", "--bg"},
+		{"/ui/app.js", "javascript", "POLL_MS"},
+	}
+	for _, tc := range cases {
+		req, err := http.NewRequest(http.MethodGet, env.base+tc.path, nil)
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		resp, err := env.client.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s = %d, want 200", tc.path, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, tc.ctype) {
+			t.Fatalf("%s content type = %q, want %q", tc.path, ct, tc.ctype)
+		}
+		if !strings.Contains(string(raw), tc.want) {
+			t.Fatalf("%s body does not contain %q", tc.path, tc.want)
+		}
+		if tc.path == "/ui" {
+			csp := resp.Header.Get("Content-Security-Policy")
+			if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") {
+				t.Fatalf("dashboard CSP = %q; want a same-origin-only policy", csp)
+			}
+		}
 	}
 }

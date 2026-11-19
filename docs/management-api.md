@@ -110,6 +110,7 @@ TLS 下限由 `management.TLSConfig()` 统一给出（TLS 1.3，`h2`/`http/1.1`�
 | `POST` | `/api/v1/policies/{id}/dry-run` | `policy:validate` | `policy.dry_run` | L4：目标 Agent 上预检；至少一个目标失败即 `422` |
 | `POST` | `/api/v1/policies/{id}/apply` | `policy:apply` | `policy.apply` + `policy.apply.phase` | 安全下发（见第 5 节） |
 | `POST` | `/api/v1/policies/{id}/rollback` | `policy:rollback` | `policy.rollback` | 恢复历史版本，**只**走 `Applier.Rollback` |
+| `GET` | `/api/v1/traffic` | `agent:read` | - | 机群流量总览（大屏数据源）：每台上报主机的速率与规则命中，汇总为 fleet 合计 |
 | `GET` | `/api/v1/agents` | `agent:read` | - | Agent 清单与心跳状态 |
 | `GET` | `/api/v1/agents/{id}/stats` | `agent:read` | - | 运行时计数（未接线时 `503 not_configured`） |
 | `GET` | `/api/v1/agents/{id}/traffic` | `agent:read` | - | 流量采样：接口字节/包速率 + 规则命中数；未接线时 `503 not_configured` |
@@ -130,6 +131,34 @@ TLS 下限由 `management.TLSConfig()` 统一给出（TLS 1.3，`h2`/`http/1.1`�
 
 `rules` 只在宿主机的 nft 支持 JSON 导出时存在；`*PerSecond` 是相对上一次采样的差分，
 计数器回退时归零。
+
+## 总控大屏（`/ui`）
+
+管理面自带一个无需构建步骤的静态大屏：
+
+- `GET /ui`：HTML 外壳（公开静态资源，不含任何数据或凭据）；
+- `GET /ui/app.css`、`GET /ui/app.js`：样式与脚本；
+- 页面加载后先请求 `GET /api/v1/auth/session`：已登录则直接进入，否则显示登录表单（cookie 模式）；
+- 进入后每 2 秒轮询 `GET /api/v1/traffic`，渲染机群合计、吞吐曲线、主机表与所选主机的规则命中。
+
+安全约束：
+
+- 大屏自身带 CSP `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'`
+  （覆盖 API 的 JSON 专用策略），无内联脚本、无外部 CDN、不可被 iframe 嵌入；
+- 所有来自服务端的字符串都以 `textContent` 写入，不使用 `innerHTML`；
+- 页面不内嵌 token：数据一律走浏览器自己的会话 Cookie（HttpOnly）。
+
+单机部署可以直接让大屏显示本机流量：
+
+```bash
+crossguard serve -insecure-http -addr 127.0.0.1:8443 \
+  -admin-user admin -admin-password '至少十二个字符' -local-agent
+# 浏览器打开 http://127.0.0.1:8443/ui
+```
+
+`-local-agent` 把管理面所在主机登记为 agent（ID `agt_local`），每 15 秒心跳一次，
+并通过 `Traffic` 采样器把本机 `/proc/net/dev` 与 `nft` 规则计数送进大屏；
+非 Linux 主机上接口读数不可用，页面会显示采样错误而不是零值。
 | `GET` | `/api/v1/logs` | `log:read` | - | 数据面判决日志（AI_CONTEXT.md 9.2 字段） |
 | `GET` | `/api/v1/audit` | `audit:read` | `audit.read` | 审计查询；**读取审计本身也被审计** |
 | `GET` | `/api/v1/audit/verify` | `audit:read` | `audit.read` | 校验哈希链（第 6 节） |
