@@ -34,37 +34,31 @@ func TestValidateExamplePolicyPassesForBothTargets(t *testing.T) {
 	}
 }
 
-func TestValidateRefusesProcessRuleOnLinuxOnly(t *testing.T) {
+// TestValidateRefusesProcessRuleOnEveryTarget pins the fail-closed rule for the
+// process dimension: neither data plane can enforce it yet (the Linux renderer has
+// no process match, the WFP driver has no ALE_APP_ID), so a policy using it is
+// refused for every target instead of being silently widened to the five-tuple.
+func TestValidateRefusesProcessRuleOnEveryTarget(t *testing.T) {
 	path := writePolicy(t, processPolicy)
 
-	code, stdout, stderr := invoke(t, "validate", "-f", path, "-target", "linux")
-	if code != exitRejected {
-		t.Fatalf("exit=%d stderr=%s stdout=%s", code, stderr, stdout)
-	}
-	r := decodeReport(t, stdout)
-	if r.OK {
-		t.Fatal("a refused policy must never be reported ok")
-	}
-	if len(r.Violations) == 0 || r.Violations[0].Code != policy.CodePlatformUnsupported {
-		t.Fatalf("expected %s, got %+v", policy.CodePlatformUnsupported, r.Violations)
-	}
-
-	// The same document is expressible on Windows, so it must pass there.
-	code, stdout, stderr = invoke(t, "validate", "-f", path, "-target", "windows")
-	if code != exitOK {
-		t.Fatalf("windows exit=%d stderr=%s stdout=%s", code, stderr, stdout)
-	}
-	if r := decodeReport(t, stdout); !r.OK || r.Rules != 1 {
-		t.Fatalf("windows report = %+v", r)
-	}
-
-	// Validating for both targets must report the linux rejection, not hide it.
-	code, stdout, _ = invoke(t, "validate", "-f", path)
-	if code != exitRejected {
-		t.Fatalf("all-targets exit=%d", code)
-	}
-	if r := decodeReport(t, stdout); r.Target != "all" || r.OK {
-		t.Fatalf("all-targets report = %+v", r)
+	for _, target := range []string{"linux", "windows", "all"} {
+		code, stdout, stderr := invoke(t, "validate", "-f", path, "-target", target)
+		if code != exitRejected {
+			t.Fatalf("%s: exit=%d stderr=%s stdout=%s", target, code, stderr, stdout)
+		}
+		r := decodeReport(t, stdout)
+		if r.OK {
+			t.Fatalf("%s: a refused policy must never be reported ok", target)
+		}
+		found := false
+		for _, v := range r.Violations {
+			if v.Code == policy.CodePlatformUnsupported {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s: expected %s, got %+v", target, policy.CodePlatformUnsupported, r.Violations)
+		}
 	}
 }
 

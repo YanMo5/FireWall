@@ -58,7 +58,7 @@ Environment:
 /* ABI shared with the user-mode agent (internal/windowsagent.DriverClient). */
 /* ------------------------------------------------------------------------ */
 
-#define CG_ABI_VERSION         1u
+#define CG_ABI_VERSION         2u
 #define CG_DRIVER_VERSION      ((1u << 16) | 0u)   /* 1.0 */
 
 #define CG_MAX_PENDING         512u
@@ -113,6 +113,8 @@ typedef struct _CG_STATUS_REPLY {
     UINT32 PendFailures;       /* FwpsPendOperation0 refused */
     UINT32 AssociateFailures;  /* FwpsFlowAssociateContext0 refused */
     UINT32 OverflowDrops;      /* CG_MAX_PENDING exceeded */
+    UINT32 UnsupportedLayers;  /* first-authorisation on a layer that cannot pend */
+    UINT32 UnregisterFailed;   /* 1 = a callout could not be unregistered on unload */
 } CG_STATUS_REPLY;
 
 typedef struct _CG_PENDING_ENTRY {
@@ -243,7 +245,12 @@ typedef struct _CG_PEND_CTX {
     CG_VERDICT      Verdict;            /* preset when no rendezvous is possible */
     CG_FLOW_KEY     Key;
     LARGE_INTEGER   PendTime;
-    volatile LONG   RefCount;           /* association ref + worker ref */
+    /* Two references are taken at creation: the association reference (released
+     * by flowDeleteFn, or by a failure path that never associated) and the
+     * caller's, which CgPendEnqueue converts into the worker's reference. The
+     * association reference is taken BEFORE FwpsFlowAssociateContext0 so a flow
+     * torn down in the window before the enqueue cannot free the context. */
+    volatile LONG   RefCount;
 } CG_PEND_CTX;
 
 typedef struct _CG_CACHE_SLOT {
@@ -277,6 +284,12 @@ struct _CG_DEVICE_CTX {
     volatile LONG   PendFailureCount;
     volatile LONG   AssociateFailureCount;
     volatile LONG   OverflowCount;
+    /* Traffic on a layer that cannot carry a pending operation (inbound today).
+     * It is blocked, so this counter is the operator's only signal that the
+     * driver is enforcing more than the policy says. */
+    volatile LONG   UnsupportedLayerCount;
+    /* Set when FwpsCalloutUnregisterById0 could not win on unload. */
+    volatile LONG   UnregisterFailed;
     volatile LONG   PermitCount;
     volatile LONG   BlockCount;
     volatile LONG   ShuttingDown;
@@ -346,6 +359,7 @@ VOID    CgPendWaitForVerdict(_In_ CG_DEVICE_CTX *DeviceCtx, _Inout_ CG_PEND_CTX 
 /* ------------------------------------------------------------------------ */
 
 CG_VERDICT CgVerdictCacheLookup(_In_ CG_DEVICE_CTX *DeviceCtx, _In_ const CG_FLOW_KEY *Key);
+VOID       CgVerdictCacheFlush(_In_ CG_DEVICE_CTX *DeviceCtx);
 VOID       CgVerdictCacheStore(
     _In_ CG_DEVICE_CTX *DeviceCtx,
     _In_ const CG_FLOW_KEY *Key,

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/crossguard/crossguard/internal/platform"
+	"github.com/crossguard/crossguard/internal/policy"
 )
 
 // TestUnauthenticatedFloodCannotGrowAuditWithoutBound pins the per-denial audit
@@ -272,5 +273,38 @@ func TestChunkedDryRunKeepsTheAgentFilter(t *testing.T) {
 	}
 	if len(out.DryRuns) != 1 || out.DryRuns[0].AgentID != "agt_1" {
 		t.Fatalf("dryRuns = %+v; want exactly agt_1 (the agentIds in the body were dropped)", out.DryRuns)
+	}
+}
+
+// TestRedundantRuleIsAWarningNotABlock pins that a dead rule is reported but does
+// not refuse a policy: two overlapping deny rules are a normal way to write one,
+// and rejecting them turned a style hint into a publish wall.
+func TestRedundantRuleIsAWarningNotABlock(t *testing.T) {
+	var p policy.Policy
+	if err := json.Unmarshal(validDocJSON(t, "web-tier"), &p); err != nil {
+		t.Fatalf("decode valid doc: %v", err)
+	}
+	p.Spec.Rules = []policy.Rule{
+		{ID: "deny-all", Priority: 10, Direction: "inbound", Action: "deny",
+			Protocol: "any", Source: "any", Destination: "any", Port: "any"},
+		{ID: "deny-tenant", Priority: 20, Direction: "inbound", Action: "deny",
+			Protocol: "tcp", Source: "10.0.0.0/8", Destination: "any", Port: "443"},
+	}
+	doc, err := json.Marshal(p)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	res, apiErr := runGates(doc)
+	if apiErr != nil {
+		t.Fatalf("a redundant rule must not refuse the document: %v", apiErr)
+	}
+	if !res.OK() {
+		t.Fatalf("gate result is not OK: %+v", res.Violations)
+	}
+	if len(res.Warnings) == 0 {
+		t.Fatal("the dead rule must still be reported as a warning")
+	}
+	if res.Warnings[0].Code != policy.CodeRedundantRule {
+		t.Fatalf("warning code = %s, want %s", res.Warnings[0].Code, policy.CodeRedundantRule)
 	}
 }

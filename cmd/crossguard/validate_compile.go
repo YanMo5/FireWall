@@ -29,6 +29,9 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	}
 
 	rep := report{Command: "validate", Policy: p.Metadata.Name, Version: p.Metadata.Version, Target: targetLabel(targets)}
+	if w := p.Validate().Warnings(); len(w) > 0 {
+		rep.Warnings = codesOf(w)
+	}
 	var found policy.Violations
 	fingerprints := map[string]string{}
 	for _, t := range targets {

@@ -85,8 +85,7 @@ func TestRenderStructure(t *testing.T) {
 		"type filter hook output priority 0; policy drop;",
 		"type filter hook forward priority 0; policy drop;",
 		"ct state established,related accept",
-		`iif "lo" accept`,
-		`oif "lo" accept`,
+		"meta nfproto ipv6 drop",
 		"chain " + MarkerChain,
 	} {
 		if !strings.Contains(script, want) {
@@ -236,6 +235,50 @@ func TestFormatOnActive(t *testing.T) {
 		}
 		if got := formatOnActive(d); got != want {
 			t.Fatalf("formatOnActive(%s) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestRenderDoesNotSpecialCaseLoopback pins the removal of the implicit
+// "iif lo accept": it used to sit before every rule, so a deny on 127.0.0.1 was
+// silently void while the semantic models could not see the exception at all.
+func TestRenderDoesNotSpecialCaseLoopback(t *testing.T) {
+	script, err := Render(compiledLinux(t))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(script, "\"lo\" accept") {
+		t.Fatalf("loopback must not be accepted implicitly:\n%s", script)
+	}
+	for _, chain := range []string{"input", "output"} {
+		body := chainBody(t, script, chain)
+		if strings.Contains(body, "\"lo\"") {
+			t.Fatalf("%s chain still special-cases the loopback interface:\n%s", chain, body)
+		}
+	}
+}
+
+// TestRenderPinsIPv4AndDropsIPv6 pins the address-family contract: the policy
+// language cannot express IPv6, so no rule may match it and the chain must drop
+// it explicitly instead of leaving it to the default action.
+func TestRenderPinsIPv4AndDropsIPv6(t *testing.T) {
+	cp := compiledLinux(t)
+	script, err := Render(cp)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(script, "meta nfproto ipv6 drop") {
+		t.Fatalf("IPv6 must be dropped explicitly:\n%s", script)
+	}
+	if got, want := strings.Count(script, "meta nfproto ipv4"), len(cp.Rules); got < want {
+		t.Fatalf("only %d of %d rules are pinned to IPv4:\n%s", got, want, script)
+	}
+	for _, chain := range []string{"input", "output"} {
+		body := chainBody(t, script, chain)
+		v6 := strings.Index(body, "meta nfproto ipv6 drop")
+		v4 := strings.Index(body, "meta nfproto ipv4")
+		if v6 < 0 || v4 < 0 || v6 > v4 {
+			t.Fatalf("%s chain must drop IPv6 before any IPv4 rule:\n%s", chain, body)
 		}
 	}
 }

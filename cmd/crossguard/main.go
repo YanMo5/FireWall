@@ -76,6 +76,7 @@ type report struct {
 	Target              string             `json:"target,omitempty"`
 	Rules               int                `json:"rules,omitempty"`
 	Violations          []policy.Violation `json:"violations,omitempty"`
+	Warnings            []policy.Violation `json:"warnings,omitempty"`
 	SemanticFingerprint string             `json:"semanticFingerprint,omitempty"`
 	SourceChecksum      string             `json:"sourceChecksum,omitempty"`
 	Plan                string             `json:"plan,omitempty"`

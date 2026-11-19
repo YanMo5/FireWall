@@ -51,11 +51,14 @@ func runPreflight(args []string, stdout, stderr io.Writer) int {
 
 	// L1 + L2. Reported separately from L3 so the operator knows whether the
 	// document is malformed, contradictory, or merely not portable.
-	if vs := p.Validate(); len(vs) > 0 {
-		rep.Violations = codesOf(vs)
+	if vs := p.Validate(); len(vs.Blocking()) > 0 {
+		rep.Violations = codesOf(vs.Blocking())
 		rep.Note = "refused at L1/L2: the document is malformed or contradictory and was never sent to a target"
 		writePreflight(stdout, rep)
 		return exitRejected
+	} else if w := vs.Warnings(); len(w) > 0 {
+		// Dead rules are reported, never blocking: they cannot change a verdict.
+		rep.Warnings = codesOf(w)
 	}
 	rep.Layers = append(rep.Layers, "L1", "L2")
 

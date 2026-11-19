@@ -124,6 +124,14 @@ candidate-checked --(2b ok)--> snapshot-captured --(3 verified)--> armed
 `ErrProbeFailed`、`ErrRollbackNotArmed` 等平台哨兵仍由 `errors.Is` 匹配，
 `ErrConfirmFailed` 用双 `%w` 包裹，调用方既能判定阶段失败，也能取到 Agent 的具体码。
 
+
+## 4.4 渲染的地址族与回环语义
+
+- 策略语言只能表达 IPv4，所以每条规则都带 `meta nfproto ipv4`，且 input/output 链顶部
+  有一条显式的 `meta nfproto ipv6 drop`：`inet` 表里没有地址族条件的规则会同时匹配
+  IPv6，一个 v4 通配 allow 曾因此被静默放大到 v6。
+- 回环不再隐式放行。此前 `iif lo accept` 排在所有规则之前，任何针对 127.0.0.1 的
+  deny 都会失效，而语义模型看不到这个例外。需要本机回环流量的策略必须显式放行它。
 ## 5. 命名规范与幂等性
 
 ```
@@ -139,6 +147,9 @@ nft-rollback.timer / nft-rollback.service  # 瞬态 unit
 
 1. `prepareMu` 串行化 `PrepareSafeApply`；
 2. 同指纹重复 prepare → 复用已武装会话（不重装 timer、不重写快照）；
+   **不同指纹**也复用同一会话：只重写 candidate.nft，`rollback.nft` 冻结在
+   会话开始前的状态（re-arm 也绝不重新抓取快照），否则「回滚」会把正在逃逸的
+   候选规则集当成恢复基线；
 3. 不同指纹 → `linuxagent.pending_session`，直到 `ConfirmApply`/`AbortApply`/`Rollback`；
 4. 剩余武装时间 < `armDuration/10`（最少 30s）→ 先停旧 timer 再重新武装，避免"确认"与
    "自动回滚"赛跑；

@@ -182,12 +182,15 @@ func TestSchemaPortPatternCoversRanges(t *testing.T) {
 		}
 		return false
 	}
-	for _, good := range []string{"1", "22", "65535", "8000-8080", "1-65535"} {
+	// 0 is a legal uint16 endpoint and the semantic contract fixture exercises it
+	// (port-zero / port-max), so the schema has to accept it: the published
+	// contract and the parser must agree or a client cannot trust either.
+	for _, good := range []string{"0", "1", "22", "65535", "0-65535", "8000-8080", "1-65535"} {
 		if !accept(good) {
 			t.Fatalf("schema port pattern rejects valid value %q", good)
 		}
 	}
-	for _, bad := range []string{"0", "65536", "70000", "22-", "-22", "8-7-6", "22.5"} {
+	for _, bad := range []string{"65536", "70000", "22-", "-22", "8-7-6", "22.5", "0-", "-0"} {
 		if accept(bad) {
 			t.Fatalf("schema port pattern accepts invalid value %q", bad)
 		}

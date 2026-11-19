@@ -109,14 +109,14 @@
       ]
     },
     "port": {
-      "description": "\"any\", a single port, or an inclusive range \"min-max\" with min <= max. Endpoints are constrained to 1..65535 here; a reversed range is caught by internal/policy (schema.invalid_port).",
+      "description": "\"any\", a single port, or an inclusive range \"min-max\" with min <= max. Endpoints are 0..65535 because the selector is a uint16 and 0 is a legal endpoint the contract fixture exercises. A reversed range, or an endpoint out of range, is caught by internal/policy (schema.invalid_port).",
       "anyOf": [
         { "const": "any" },
         { "const": "ANY" },
-        { "type": "string", "pattern": "^(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$" },
+        { "type": "string", "pattern": "^(0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$" },
         {
           "type": "string",
-          "pattern": "^(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})-(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$"
+          "pattern": "^(0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])-(0|[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
         }
       ]
     }

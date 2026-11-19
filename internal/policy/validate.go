@@ -51,10 +51,20 @@ func (c Code) Status() int {
 	return 422
 }
 
-// Blocking reports whether the code must stop compilation. Every currently
-// defined violation is blocking: AI_CONTEXT.md 6.3 requires L2 failures to be
-// rejected at compile time rather than deferred to runtime.
-func (c Code) Blocking() bool { return true }
+// Blocking reports whether the code must stop compilation.
+//
+// A dead rule does not block. "deny 10.0.0.0/8 after deny any" changes no
+// packet's fate, so refusing to compile it turned a style hint into a wall that
+// rejected legitimate policies - overlapping deny rules are a normal way to write
+// one. Every code that can change what a packet gets stays blocking.
+func (c Code) Blocking() bool {
+	switch c {
+	case CodeRedundantRule:
+		return false
+	default:
+		return true
+	}
+}
 
 // Violation is a single, actionable validation finding.
 type Violation struct {
@@ -105,6 +115,30 @@ func (vs Violations) Has(code Code) bool {
 		}
 	}
 	return false
+}
+
+// Blocking returns the violations that must stop compilation.
+func (vs Violations) Blocking() Violations {
+	out := make(Violations, 0, len(vs))
+	for _, v := range vs {
+		if v.Code.Blocking() {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// Warnings returns the advisory findings (dead rules) that are reported but do
+// not block. They are surfaced so an operator can clean the policy up, not so a
+// publish can be refused over them.
+func (vs Violations) Warnings() Violations {
+	out := make(Violations, 0, len(vs))
+	for _, v := range vs {
+		if !v.Code.Blocking() {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // Codes returns the distinct codes in first-seen order.

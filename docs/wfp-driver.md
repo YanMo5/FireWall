@@ -312,6 +312,27 @@ HLK 的完整运行需要自建 controller + 目标机（`AI_CONTEXT.md` 11.1）
 
 ## 10. 已知限制（当前阶段）
 
+### 10.0 本轮审计修复（ABI 2）
+
+- **关联→入队窗口的 UAF**：`CG_PEND_CTX` 创建时即取两个引用（关联引用 + 调用方
+  引用），关联引用在 `FwpsFlowAssociateContext0` 之前取得。此前 flow 在关联与入队
+  之间被拆除时，`flowDeleteFn` 会把引用降到 0 并释放，classify 随后仍向该内存入队；
+  现在该窗口内内存始终有效，入队失败路径按「完成 → 释放调用方引用 → 摘除上下文」
+  的顺序释放，不再有双重释放。
+- **入站不再假装可挂起**：`FwpsPendOperation0` 只在 ALE_AUTH_CONNECT / ALE_AUTH_LISTEN /
+  ALE_RESOURCE_* 上合法。驱动仍在 ALE_AUTH_RECV_ACCEPT 上注册（避免被旁路），但
+  classify 对该层直接 BLOCK 并累加 `UnsupportedLayers`；入站放行需要包层 + 重注入，
+  属于 Phase 1，在此之前「入站全阻断」是显式的 fail-closed 行为而不是静默放行。
+- **迟到判定不再覆盖 fail-closed 结论**：`CgSubmitVerdict` 在 `PendCtx->Lock` 内检查
+  状态，已 Completed/Suppressed 或 flow 已拆除时不写判定缓存，只记 `cg.verdict.late`。
+- **卸载失败不再被吞掉**：`FwpsCalloutUnregisterById0` 重试耗尽后保留
+  `CalloutRegistered` 标志并把 `UnregisterFailed` 置 1，状态查询可读到。
+- **单 worker 串行**：pend 队列由一个 PASSIVE work item 依次处理，每条约 500ms
+  等待，队列满时第 n 条最坏等 n×500ms（512 条 ≈ 4 分钟）。多 worker 化属于
+  Phase 1；在此之前 `CG_MAX_PENDING` 是唯一的背压阀门。
+- 上述 C 改动**未在本机编译验证**（无 WDK），首次构建请按 10.1 执行。
+
+
 1. **未在本机编译验证**：当前会话没有 WDK / Windows Server 目标机，代码按
    WDK 10.0.22621 + KMDF 1.15 契约编写；首次编译请在装有 WDK 的机器上执行：
 
@@ -323,8 +344,9 @@ HLK 的完整运行需要自建 controller + 目标机（`AI_CONTEXT.md` 11.1）
    产物在 `driver\wfp\build\x64\Release\`（`.sys` + `.inf` + `.cat`）；
 2. **IPv6 别名处理**：`CG_FLOW_KEY` 用完整 16 字节，未做 IPv4-mapped 归一化，
    同一连接可能以两种键各 pend 一次（只影响缓存命中率，不影响安全语义）；
-3. **判定缓存的失效**：以 30s TTL 过期（`CG_VERDICT_CACHE_TTL_MS`），策略变更后
-   旧判定最多残留 30s；Phase 1 需在 `CG_IOCTL_SET_CONTEXT` 时整体清空；
+3. **判定缓存的失效**：以 30s TTL 过期；`CG_IOCTL_SET_CONTEXT` 在 `Version` 变化时
+   调用 `CgVerdictCacheFlush` 整体清空，因此策略变更后没有旧判定残留窗口（同版本
+   重复下发不清空，这是有意的）；
 4. **进程/用户维度**：`ALE_APP_ID` 与用户 SID 尚未进入 `CG_FLOW_KEY`，与
    `docs/policy-engine.md` 声明的"两侧数据面均未实现"一致；
 5. **ABI 缺口**：见 5.1，快照/看门狗/事务 IOCTL 是 Phase 1 工作。

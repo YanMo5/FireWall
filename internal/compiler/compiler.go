@@ -37,7 +37,7 @@ func Compile(target platform.Target, p policy.Policy) (platform.CompiledPolicy, 
 // silently dropped: dropping it would make the Linux host more permissive than
 // the policy says, which is the exact failure L3 exists to prevent.
 func Linux(p policy.Policy) (platform.CompiledPolicy, error) {
-	if vs := p.Validate(); len(vs) > 0 {
+	if vs := p.Validate().Blocking(); len(vs) > 0 {
 		return platform.CompiledPolicy{}, vs
 	}
 	if policy.HasProcessRules(p) {
@@ -59,14 +59,28 @@ func Linux(p policy.Policy) (platform.CompiledPolicy, error) {
 	return build(platform.TargetLinux, p)
 }
 
-// WFP compiles for the Windows Filtering Platform. Process matching is
-// supported through ALE_APP_ID and carried in CompiledRule.Process.
+// WFP compiles for the Windows Filtering Platform.
 //
-// The user dimension is modelled but has no WFP filter condition in this
-// release, so a policy using it is refused instead of silently broadened.
+// Two dimensions are modelled but not implemented on this target yet, and both
+// are refused instead of silently broadened:
+//
+//   - user: there is no user SID condition in the WFP artefacts of this release;
+//   - process: the driver's flow key carries no ALE_APP_ID (see
+//     docs/wfp-driver.md section 10), so a process-scoped rule would be enforced
+//     as if it matched every image. Accepting it here would make the Windows
+//     ruleset more permissive than the policy says, which is precisely the
+//     divergence L3 exists to prevent.
 func WFP(p policy.Policy) (platform.CompiledPolicy, error) {
-	if vs := p.Validate(); len(vs) > 0 {
+	if vs := p.Validate().Blocking(); len(vs) > 0 {
 		return platform.CompiledPolicy{}, vs
+	}
+	if policy.HasProcessRules(p) {
+		return platform.CompiledPolicy{}, policy.Violations{{
+			Code:    policy.CodePlatformUnsupported,
+			Layer:   "L3",
+			Field:   "spec.rules[].process",
+			Message: "the windows target cannot match on process until the driver carries an ALE_APP_ID condition; the policy was refused rather than applied with weaker semantics",
+		}}
 	}
 	if policy.HasUserRules(p) {
 		return platform.CompiledPolicy{}, policy.Violations{{

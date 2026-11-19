@@ -56,6 +56,26 @@ static CG_LAYER_INDEX CgLayerIndexFromLayerId(_In_ UINT16 LayerId)
 
 /*++
 Routine Description:
+    Reports whether FwpsPendOperation0 may be called on this layer.
+
+    This is not a policy choice: the API itself only permits pending on the
+    ALE_AUTH_CONNECT / ALE_AUTH_LISTEN / ALE_RESOURCE_* layers (cgcallout.h). A
+    callout registered on any other layer must therefore answer in-place, and the
+    only safe in-place answer for traffic CrossGuard cannot authorise is BLOCK.
+--*/
+static BOOLEAN CgLayerSupportsPend(_In_ UINT16 LayerId)
+{
+    switch (LayerId) {
+    case FWPS_LAYER_ALE_AUTH_CONNECT_V4:
+    case FWPS_LAYER_ALE_AUTH_CONNECT_V6:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+/*++
+Routine Description:
     Fills the five-tuple used as the verdict-cache key. The values are already
     in network byte order in the WFP structures and are kept that way, so the
     key bytes match the agent's rendering of the same flow.
@@ -189,6 +209,25 @@ CG_VERDICT CgVerdictCacheLookup(_In_ CG_DEVICE_CTX *DeviceCtx, _In_ const CG_FLO
 
 /*++
 Routine Description:
+    Drops every cached verdict.
+
+    Called when the agent pushes a new policy context: the cache is the only thing
+    the classify fast path consults, so entries decided under the previous policy
+    would keep permitting connections until their TTL expired.
+--*/
+VOID CgVerdictCacheFlush(_In_ CG_DEVICE_CTX *DeviceCtx)
+{
+    ULONG i;
+
+    WdfSpinLockAcquire(DeviceCtx->CacheLock);
+    for (i = 0; i < CG_VERDICT_CACHE_SLOTS; i++) {
+        DeviceCtx->Cache[i].Valid = FALSE;
+    }
+    WdfSpinLockRelease(DeviceCtx->CacheLock);
+}
+
+/*++
+Routine Description:
     Stores a decided verdict. CgVerdictUnknown is ignored: storing "unknown"
     would turn a cache probe into a decision.
 --*/
@@ -303,6 +342,18 @@ VOID NTAPI CgClassifyFn(
         return;
     }
 
+    if (CgLayerSupportsPend(inFixedValues->layerId) == FALSE) {
+        /* Inbound authorisation cannot be deferred to the agent: pending is
+         * illegal on ALE_AUTH_RECV_ACCEPT, and completing a pend there would not
+         * re-authorise the flow anyway. Blocking is the fail-closed answer, and
+         * the counter tells the operator (and the agent) that the machine is
+         * enforcing more than the policy says. */
+        InterlockedIncrement(&deviceCtx->UnsupportedLayerCount);
+        InterlockedIncrement(&deviceCtx->BlockCount);
+        CgClassifyBlock(classifyOut, FALSE);
+        return;
+    }
+
     CgFlowKeyFromValues(inFixedValues, layerIndex, &key);
 
     /* Fast path. Covers both the re-authorisation pass after a completed pend
@@ -379,8 +430,10 @@ static VOID CgClassifyPending(
         RtlStringCchPrintfA(detail, RTL_NUMBER_OF(detail), "flow=%I64u layer=%u status=0x%08X",
                             FlowId, (UINT32)FixedValues->layerId, (UINT32)status);
         CgLogEvent(CgLogWarning, 4101, "cg.pend.refused", detail);
-        /* Never associated, so no flowDeleteFn will arrive: release frees. */
-        CgPendCtxRelease(pendCtx);
+        /* Never associated, so no flowDeleteFn will ever arrive for this context:
+         * both references belong to this call and both are dropped here. */
+        CgPendCtxRelease(pendCtx);   /* association reference */
+        CgPendCtxRelease(pendCtx);   /* caller reference */
         CgClassifyBlock(ClassifyOut, FALSE);
         return;
     }
@@ -397,21 +450,32 @@ static VOID CgClassifyPending(
         CgLogEvent(CgLogError, 4106, "cg.pend.associate_failed", detail);
 
         CgCompletePending(DeviceCtx, pendCtx, CgVerdictBlock);
-        CgPendCtxRelease(pendCtx);
+        /* The association never happened, so flowDeleteFn will never see this
+         * context: drop both references before returning. */
+        CgPendCtxRelease(pendCtx);   /* association reference */
+        CgPendCtxRelease(pendCtx);   /* caller reference */
         CgClassifyBlock(ClassifyOut, FALSE);
         return;
     }
 
     /* The flow context now owns the association reference. */
     if (!CgPendEnqueue(DeviceCtx, pendCtx)) {
-        /* Queue ceiling hit or shutdown: fail closed and detach. */
+        /* Queue ceiling hit or shutdown: fail closed and detach. The caller's
+         * reference is dropped first so the association reference is the only
+         * one left; FwpsFlowRemoveContext0 may then release it synchronously
+         * through flowDeleteFn, and nothing touches pendCtx afterwards. If the
+         * removal is asynchronous the context stays alive (no use-after-free)
+         * until the flow dies. */
         InterlockedIncrement(&DeviceCtx->BlockCount);
         CgCompletePending(DeviceCtx, pendCtx, CgVerdictBlock);
-        /* flowDeleteFn drops the association reference, synchronously or not. */
+        CgPendCtxRelease(pendCtx);   /* caller reference */
         (VOID)FwpsFlowRemoveContext0(FlowId, FixedValues->layerId, calloutId);
         CgClassifyBlock(ClassifyOut, FALSE);
         return;
     }
+
+    /* CgPendEnqueue took the worker's reference; the caller's is done. */
+    CgPendCtxRelease(pendCtx);
 
     /* BLOCK + ABSORB is the documented precondition of FwpsPendOperation0:
      * WFP holds the connection and calls us again after the completion. */
@@ -462,6 +526,8 @@ UINT32 CgSubmitVerdict(
 {
     PLIST_ENTRY entry;
     UINT32 matched = 0;
+    BOOLEAN stale = FALSE;
+    KIRQL oldIrql;
 
     if (Verdict != CgVerdictAllow && Verdict != CgVerdictBlock) {
         return 0;
@@ -479,15 +545,35 @@ UINT32 CgSubmitVerdict(
             continue;
         }
 
+        /* Lock order: PendLock -> PendCtx->Lock -> CacheLock. CgFlowDeleteFn and
+         * CgCompletePending take PendCtx->Lock without PendLock, so the order is
+         * stable in both directions. */
+        KeAcquireSpinLock(&pendCtx->Lock, &oldIrql);
+        if (pendCtx->FlowDeleted != FALSE || pendCtx->State != CgPendStatePending) {
+            /* Already decided or torn down. Publishing this verdict would
+             * overwrite the fail-closed decision the worker already cached, and
+             * the re-authorisation would then permit a connection the driver
+             * recorded as blocked. */
+            KeReleaseSpinLock(&pendCtx->Lock, oldIrql);
+            stale = TRUE;
+            matched = 1;
+            break;
+        }
+        pendCtx->Verdict = Verdict;
         CgVerdictCacheStore(DeviceCtx, &pendCtx->Key, Verdict);
         /* KeSetEvent with Wait == FALSE is legal at DISPATCH_LEVEL, which is
          * where the IOCTL dispatch may land. */
         KeSetEvent(&pendCtx->DecisionEvent, IO_NO_INCREMENT, FALSE);
+        KeReleaseSpinLock(&pendCtx->Lock, oldIrql);
         matched = 1;
         break;
     }
 
     WdfSpinLockRelease(DeviceCtx->PendLock);
+
+    if (stale) {
+        CgLogEvent(CgLogWarning, 4121, "cg.verdict.late", NULL);
+    }
 
     if (matched == 0) {
         /* The flow already timed out, was torn down, or was never pended. There

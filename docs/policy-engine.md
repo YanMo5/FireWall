@@ -32,7 +32,8 @@ crossguard apply     -f policy.json --dry-run                     # 只打印计
   `action`(allow/deny)、`protocol`(tcp/udp/icmp/any)、`source`、`destination`
   （`any` / 裸 IPv4 / IPv4 CIDR，IPv6 明确拒绝）、`port`（`any` / 单端口 /
   `min-max`）、`log`。
-- 扩展位：`process`（Windows 侧映射 ALE_APP_ID；Linux 侧 L3 拒绝）、
+- 扩展位：`process`（**两侧本版均拒绝**：Linux 渲染器无进程匹配，WFP 驱动的
+  流键里也没有 ALE_APP_ID；接受会让规则被静默放宽到五元组）、
   `user`（保留的用户名/SID 维度，L1/L2 完整建模，两侧数据面均未实现，编译期
   以 `semantics.platform_unsupported` 拒绝，绝不静默放宽为"所有用户"）。
 
@@ -105,7 +106,12 @@ type Verdict struct { Action, RuleID string }
 `specific-allow-then-broad-deny`、`icmp-and-udp-separation`、
 `cidr-boundary-overlap`、`port-range-endpoints`、`state-timing-reconnect`、
 `fragmented-subsequent-fail-closed`；拒绝用例：`equal-priority-conflict`、
-`ipv6-unsupported`、`process-rule-on-linux`、`user-rule-unimplemented`。
+`ipv6-unsupported`、`process-rule-unimplemented`（两侧）、`user-rule-unimplemented`。
+
+L2 的 `semantics.redundant_rule`（被前序同动作规则完全覆盖的死规则）是
+**告警而不是阻断**：它不改变任何报文的判定，`GateReport.warnings` 会列出它，
+但不会拒绝发布。`semantics.unreachable_rule`（被前序规则覆盖、永远不可能生效的
+allow）仍然是阻断项，因为它意味着作者以为放行了、实际没有。
 
 三个代表性用例（节选自 fixture）：
 

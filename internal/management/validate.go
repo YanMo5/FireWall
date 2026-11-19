@@ -39,8 +39,12 @@ type GateResult struct {
 	Checksum    string
 	Fingerprint string
 	Violations  policy.Violations
-	Matrix      semantic.MatrixReport
-	Layers      []string
+	// Warnings are findings that cannot change a packet's fate (a dead rule).
+	// They are reported so the policy can be cleaned up, and they never block a
+	// publish: refusing over them rejected legitimate policies.
+	Warnings policy.Violations
+	Matrix   semantic.MatrixReport
+	Layers   []string
 }
 
 // OK reports whether the document passed every layer that was run.
@@ -100,7 +104,11 @@ func runGates(doc []byte) (GateResult, *Error) {
 		if v.Layer == "" {
 			v.Layer = v.Code.Layer()
 		}
-		res.Violations = append(res.Violations, v)
+		if v.Code.Blocking() {
+			res.Violations = append(res.Violations, v)
+			continue
+		}
+		res.Warnings = append(res.Warnings, v)
 	}
 	if len(res.Violations) > 0 {
 		return res, gateError(res)
@@ -209,6 +217,7 @@ type GateReport struct {
 	Checksum            string                `json:"checksum"`
 	SemanticFingerprint string                `json:"semanticFingerprint"`
 	Violations          policy.Violations     `json:"violations"`
+	Warnings            policy.Violations     `json:"warnings,omitempty"`
 	Matrix              semantic.MatrixReport `json:"matrix"`
 }
 
@@ -224,6 +233,7 @@ func (g GateResult) Report() GateReport {
 		Checksum:            g.Checksum,
 		SemanticFingerprint: g.Fingerprint,
 		Violations:          violations,
+		Warnings:            g.Warnings,
 		Matrix:              g.Matrix,
 	}
 }

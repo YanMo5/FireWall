@@ -51,11 +51,18 @@ const FingerprintMarker = "cg:fingerprint"
 
 // Render produces the nftables script for a compiled policy.
 //
-// Two safety rules are encoded here and verified by tests:
+// Four rules are encoded here and verified by tests:
 //   - the script never contains "flush ruleset": replacing the whole ruleset
 //     would leave an empty, allow-everything state if the next statement failed;
 //   - the script only destroys/creates the CrossGuard table, inside a single nft
-//     transaction, so the swap is atomic yet scoped.
+//     transaction, so the swap is atomic yet scoped;
+//   - every rule is pinned to IPv4 (meta nfproto ipv4) and IPv6 is dropped
+//     explicitly, because the policy language cannot express v6 and an inet table
+//     would otherwise let a wildcard v4 allow match v6 traffic as well;
+//   - loopback is not special-cased: an implicit "iif lo accept" would override
+//     every deny rule on 127.0.0.1 while staying invisible to the semantic
+//     models, which is exactly the silent widening this project forbids. A
+//     policy that needs loopback traffic allows it explicitly.
 func Render(p platform.CompiledPolicy) (string, error) {
 	if p.Default != semantic.Allow && p.Default != semantic.Deny {
 		return "", fmt.Errorf("linuxagent: compiled policy has invalid default action %q", p.Default)
@@ -75,17 +82,19 @@ func Render(p platform.CompiledPolicy) (string, error) {
 		name      string
 		hook      string
 		direction string
-		loopback  string
 	}{
-		{"input", "input", "inbound", "iif"},
-		{"output", "output", "outbound", "oif"},
+		{"input", "input", "inbound"},
+		{"output", "output", "outbound"},
 	} {
 		fmt.Fprintf(&b, "\tchain %s {\n", chain.name)
 		fmt.Fprintf(&b, "\t\ttype filter hook %s priority 0; policy %s;\n", chain.hook, verdict(p.Default))
+		// IPv6 is outside the policy language, so it is refused explicitly instead
+		// of being reachable through an IPv4 wildcard: in an inet table a rule
+		// without an address family matches both.
+		fmt.Fprintf(&b, "\t\tmeta nfproto ipv6 drop comment %q\n", "cg:ipv6-unmodelled")
 		if p.Stateful {
 			b.WriteString("\t\tct state established,related accept\n")
 		}
-		fmt.Fprintf(&b, "\t\t%s \"lo\" accept\n", chain.loopback)
 		for _, r := range p.Rules {
 			if r.Direction != "both" && r.Direction != chain.direction {
 				continue
@@ -112,7 +121,11 @@ func Render(p platform.CompiledPolicy) (string, error) {
 }
 
 func ruleExpr(r platform.CompiledRule, p platform.CompiledPolicy) string {
-	parts := make([]string, 0, 6)
+	// Pin every rule to IPv4. Without this, a rule whose source is "any" emits no
+	// address condition at all and therefore matches IPv6 packets in an inet
+	// table, which is broader than the compiled policy says.
+	parts := make([]string, 0, 7)
+	parts = append(parts, "meta nfproto ipv4")
 	if r.Protocol != semantic.ProtoAny {
 		parts = append(parts, "meta l4proto "+r.Protocol)
 	}

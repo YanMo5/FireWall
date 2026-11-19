@@ -137,16 +137,33 @@ func TestUserRulesAreRefusedByBothTargets(t *testing.T) {
 	}
 }
 
-func TestWindowsAcceptsProcessRules(t *testing.T) {
+// TestWindowsRejectsProcessRules keeps the Windows target honest: the driver has
+// no ALE_APP_ID condition, so a process-scoped rule would be enforced for every
+// image. Refusing is the only option that does not widen the policy.
+func TestWindowsRejectsProcessRules(t *testing.T) {
 	p := samplePolicy()
 	p.Spec.Rules[0].Process = "C:\\Program Files\\curl\\curl.exe"
 
-	cp, err := WFP(p)
-	if err != nil {
-		t.Fatalf("windows compile: %v", err)
+	_, err := WFP(p)
+	if err == nil {
+		t.Fatal("the windows target must not accept a process selector it cannot enforce")
 	}
-	if cp.Rules[0].Process != "C:\\Program Files\\curl\\curl.exe" {
-		t.Fatalf("process selector lost: %q", cp.Rules[0].Process)
+	var vs policy.Violations
+	if !errors.As(err, &vs) {
+		t.Fatalf("expected policy.Violations, got %T", err)
+	}
+	if !vs.Has(policy.CodePlatformUnsupported) {
+		t.Fatalf("expected semantics.platform_unsupported, got %v", vs)
+	}
+	for _, v := range vs {
+		if v.Code == policy.CodePlatformUnsupported {
+			if v.Layer != "L3" {
+				t.Fatalf("expected layer L3, got %q", v.Layer)
+			}
+			if v.Code.Status() != 422 {
+				t.Fatalf("platform rejection must map to 422, got %d", v.Code.Status())
+			}
+		}
 	}
 }
 

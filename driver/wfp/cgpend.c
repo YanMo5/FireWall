@@ -82,7 +82,10 @@ CG_PEND_CTX *CgPendCtxCreate(
     pendCtx->LayerId = LayerId;
     pendCtx->CalloutId = CalloutId;
     pendCtx->Key = *Key;
-    pendCtx->RefCount = 1;
+    /* Association reference + caller reference; see CG_PEND_CTX::RefCount. The
+     * association reference is taken here, before the context is associated, so
+     * flowDeleteFn can never free a context classifyFn still holds. */
+    pendCtx->RefCount = 2;
     KeQuerySystemTimePrecise(&pendCtx->PendTime);
 
     return pendCtx;

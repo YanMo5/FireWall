@@ -526,10 +526,16 @@ VOID CgUnregisterCallouts(_In_ CG_DEVICE_CTX *DeviceCtx)
             NTSTATUS status = FwpsCalloutUnregisterById0(DeviceCtx->CalloutIds[index]);
 
             if (NT_SUCCESS(status)) {
+                DeviceCtx->CalloutRegistered[index] = FALSE;
                 break;
             }
 
             if (status != STATUS_DEVICE_BUSY || attempt >= CG_UNREGISTER_RETRIES) {
+                /* The flag stays set on purpose. Declaring the callout gone while
+                 * WFP can still call into it is how an unload becomes a bugcheck,
+                 * so the failure is reported through the status reply instead of
+                 * being forgotten. */
+                InterlockedExchange(&DeviceCtx->UnregisterFailed, 1);
                 CgLogEvent(CgLogError, 4034, "cg.callout.unregister_failed", NULL);
                 break;
             }
@@ -537,8 +543,6 @@ VOID CgUnregisterCallouts(_In_ CG_DEVICE_CTX *DeviceCtx)
             /* Flow context teardown still in flight: yield and retry. */
             KeDelayExecutionThread(KernelMode, FALSE, &delay);
         }
-
-        DeviceCtx->CalloutRegistered[index] = FALSE;
     }
 }
 
@@ -622,6 +626,8 @@ static VOID CgHandleGetStatus(_In_ CG_DEVICE_CTX *DeviceCtx, _Inout_ CG_STATUS_R
     Reply->PendFailures      = (UINT32)InterlockedCompareExchange(&DeviceCtx->PendFailureCount, 0, 0);
     Reply->AssociateFailures = (UINT32)InterlockedCompareExchange(&DeviceCtx->AssociateFailureCount, 0, 0);
     Reply->OverflowDrops     = (UINT32)InterlockedCompareExchange(&DeviceCtx->OverflowCount, 0, 0);
+    Reply->UnsupportedLayers = (UINT32)InterlockedCompareExchange(&DeviceCtx->UnsupportedLayerCount, 0, 0);
+    Reply->UnregisterFailed  = (UINT32)InterlockedCompareExchange(&DeviceCtx->UnregisterFailed, 0, 0);
 }
 
 static NTSTATUS CgHandleSetContext(_In_ CG_DEVICE_CTX *DeviceCtx, _In_ const CG_CONTEXT_REQUEST *Request)
@@ -640,6 +646,13 @@ static NTSTATUS CgHandleSetContext(_In_ CG_DEVICE_CTX *DeviceCtx, _In_ const CG_
         return status;
     }
 
+    /* A new policy invalidates every cached verdict: they were decided under the
+     * previous rule set and the cache is the only thing the fast path consults.
+     * Keeping them until the TTL expires would let the old policy keep
+     * permitting connections after the operator replaced it. */
+    if (DeviceCtx->PolicyVersion != Request->Version) {
+        CgVerdictCacheFlush(DeviceCtx);
+    }
     DeviceCtx->PolicyVersion = Request->Version;
     CgLogEvent(CgLogInfo, 4040, "cg.context.updated", NULL);
     return STATUS_SUCCESS;
