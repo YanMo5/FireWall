@@ -371,3 +371,28 @@ func TestRenderCapsConcurrentConnectionsPerSource(t *testing.T) {
 		t.Fatal("the connection ceiling must sit after the established shortcut")
 	}
 }
+
+// TestRenderWithRespectsDisabledProtections pins that a switched-off protection is
+// absent from the script instead of being emitted in a weaker form.
+func TestRenderWithRespectsDisabledProtections(t *testing.T) {
+	cp := compiledLinux(t)
+	all := Hardening{InvalidDrop: true, SynRate: 200, SynBurst: 400, SourceRate: 50, SourceBurst: 100, SourceMaxConns: 200}
+	withAll, err := RenderWith(cp, all)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	in := chainBody(t, withAll, "input")
+	for _, want := range []string{"cg:invalid", "cg:syn-flood", "cg:src-flood", "cg:src-conn-limit"} {
+		if !strings.Contains(in, want) {
+			t.Fatalf("enabled profile is missing %q:\n%s", want, in)
+		}
+	}
+	none := Hardening{}
+	withNone, err := RenderWith(cp, none)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if strings.Contains(withNone, "cg:invalid") || strings.Contains(withNone, "cg:syn-flood") || strings.Contains(withNone, "cg:src-flood") || strings.Contains(withNone, "cg:src-conn-limit") {
+		t.Fatalf("a fully disabled profile still emits protections:\n%s", withNone)
+	}
+}

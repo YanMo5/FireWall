@@ -64,6 +64,13 @@ const FingerprintMarker = "cg:fingerprint"
 //     models, which is exactly the silent widening this project forbids. A
 //     policy that needs loopback traffic allows it explicitly.
 func Render(p platform.CompiledPolicy) (string, error) {
+	return RenderWith(p, DefaultHardening())
+}
+
+// RenderWith renders with an explicit protection profile. Every protection that is
+// switched off is simply absent from the script: a disabled rule cannot be
+// "half on", and the absence is what the L4 check and the script checksum record.
+func RenderWith(p platform.CompiledPolicy, h Hardening) (string, error) {
 	if p.Default != semantic.Allow && p.Default != semantic.Deny {
 		return "", fmt.Errorf("linuxagent: compiled policy has invalid default action %q", p.Default)
 	}
@@ -95,31 +102,21 @@ func Render(p platform.CompiledPolicy) (string, error) {
 		if p.Stateful {
 			b.WriteString("\t\tct state established,related accept\n")
 		}
-		// Anti-abuse baseline. These are unconditional platform protections, not
-		// policy: they cannot be expressed per rule and they must not be switched
-		// off by a policy change, so they sit next to the stateful shortcut.
-		//
-		//   invalid: packets that match no connection and no state are dropped
-		//            instead of falling through to the default action, which would
-		//            let a malformed-packet flood reach the ruleset at all.
-		//   syn: one global ceiling on new-connection rate. A host forwarding a
-		//        SYN flood to a local service would otherwise spend its connection
-		//        table on packets the policy is about to reject anyway.
-		b.WriteString("\t\tct state invalid drop comment \"cg:invalid\"\n")
+		// Anti-abuse baseline, driven by the host's hardening profile. A disabled
+		// protection is omitted entirely rather than weakened.
+		if h.InvalidDrop {
+			b.WriteString("\t\tct state invalid drop comment \"cg:invalid\"\n")
+		}
 		if chain.name == "input" {
-			b.WriteString("\t\ttcp flags & (fin|syn|rst|ack) == syn ct state new limit rate over 200/second burst 400 packets drop comment \"cg:syn-flood\"\n")
-			// Per-source ceiling: one peer cannot open an unbounded number of new
-			// connections per second. This is what stops a single host from turning
-			// credential spraying or port scanning into a self-inflicted connection
-			// table exhaustion. The budget is deliberately generous (50/s) so normal
-			// clients, package mirrors and load generators are unaffected.
-			b.WriteString("\t\tct state new meter cg_src { ip saddr limit rate over 50/second burst 100 packets } drop comment \"cg:src-flood\"\n")
-			// Concurrent-connection ceiling per source. The rate limit above bounds
-			// how fast a peer can open connections; this bounds how many it can hold
-			// open at once, which is the dimension a slow-read / slowloris client
-			// abuses. 200 is generous for a real client and still far below what a
-			// connection-table exhaustion needs.
-			b.WriteString("\t\tct state new meter cg_conn { ip saddr ct count over 200 } drop comment \"cg:src-conn-limit\"\n")
+			if h.SynRate > 0 {
+				fmt.Fprintf(&b, "\t\ttcp flags & (fin|syn|rst|ack) == syn ct state new limit rate over %d/second burst %d packets drop comment \"cg:syn-flood\"\n", h.SynRate, h.SynBurst)
+			}
+			if h.SourceRate > 0 {
+				fmt.Fprintf(&b, "\t\tct state new meter cg_src { ip saddr limit rate over %d/second burst %d packets } drop comment \"cg:src-flood\"\n", h.SourceRate, h.SourceBurst)
+			}
+			if h.SourceMaxConns > 0 {
+				fmt.Fprintf(&b, "\t\tct state new meter cg_conn { ip saddr ct count over %d } drop comment \"cg:src-conn-limit\"\n", h.SourceMaxConns)
+			}
 		}
 		for _, r := range p.Rules {
 			if r.Direction != "both" && r.Direction != chain.direction {
@@ -234,4 +231,20 @@ func ParseFingerprint(listing string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("linuxagent: no %s marker in ruleset listing (ruleset not managed by CrossGuard?)", FingerprintMarker)
+}
+
+// Hardening is the renderer's view of the host protection profile. It mirrors the
+// management model so the two can be mapped without importing each other.
+type Hardening struct {
+	InvalidDrop    bool
+	SynRate        int
+	SynBurst       int
+	SourceRate     int
+	SourceBurst    int
+	SourceMaxConns int
+}
+
+// DefaultHardening is the profile a host gets before any operator decision.
+func DefaultHardening() Hardening {
+	return Hardening{InvalidDrop: true, SynRate: 200, SynBurst: 400, SourceRate: 50, SourceBurst: 100, SourceMaxConns: 200}
 }
