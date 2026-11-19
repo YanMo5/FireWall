@@ -139,6 +139,7 @@
 | `internal/management/validate.go` | 下发前门禁 `runGates`（schema/语义/编译/矩阵）与规范化 JSON | 门禁只放行"编译与矩阵都 OK"的策略 |
 | `internal/management/errors.go` | 统一错误码与响应形状 | 错误码是 API 契约，CLI 与测试都按码断言 |
 | `internal/management/posture.go` | `GET /agents/{id}/posture`：健康与姿态汇总 | 它跑的是真实健康检查，别在测试里期待"总是绿" |
+| `internal/management/filestore_store.go` | 单机持久化 Store：每次写成功后原子落盘 | 先改内存再落盘；落盘失败必须报错，不能假装成功 |
 | `internal/management/filestore.go` | 状态快照：原子落盘（temp+fsync+rename）与加载时链校验 | 快照损坏/截断必须拒绝加载，不能静默变成空库 |
 | `internal/management/handlers_users.go` | 身份面：用户 CRUD、禁用、吊销会话 | 改角色/禁用会吊销会话；最后一个管理员不可删除或降级 |
 | `internal/management/metrics.go` | `GET /api/v1/metrics`（Prometheus）、`/healthz`、`/readyz` | 指标与姿态共用 `buildPosture`，两者不允许给出不同结论 |
