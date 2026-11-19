@@ -102,6 +102,10 @@ type Config struct {
 	// TicketTTL bounds the notarised SafetyTicket (default 2m).
 	TicketTTL time.Duration
 
+	// TLS reports whether the listener speaks TLS. It is descriptive only (the
+	// server never accepts a plaintext listener from here); the posture board uses
+	// it to tell an operator whether transport encryption is actually on.
+	TLS bool
 	// Stats exposes agent counters; nil makes GET /agents/{id}/stats a 503.
 	Stats AgentStats
 	// Traffic exposes live traffic samples; nil makes GET /agents/{id}/traffic a

@@ -7,6 +7,7 @@
 //   - 401 一律回到登录，503 用横幅说清楚原因。
 
 const POLL_MS = 2000;
+const POSTURE_MS = 5000;
 const MAX_POINTS = 90;
 
 const state = {
@@ -15,6 +16,8 @@ const state = {
   rx: [],
   tx: [],
   timer: null,
+  postureTimer: null,
+  posture: null,
   lastAt: null,
 };
 
@@ -93,12 +96,39 @@ function stopPolling() {
     clearInterval(state.timer);
     state.timer = null;
   }
+  if (state.postureTimer) {
+    clearInterval(state.postureTimer);
+    state.postureTimer = null;
+  }
 }
 
 function startPolling() {
   stopPolling();
   poll();
+  pollPosture();
   state.timer = setInterval(poll, POLL_MS);
+  state.postureTimer = setInterval(pollPosture, POSTURE_MS);
+}
+
+// pollPosture refreshes the protection board. It is slower than the traffic poll
+// because every check shells out to a data plane.
+async function pollPosture() {
+  let r;
+  try {
+    r = await api('/api/v1/posture');
+  } catch (e) {
+    return;
+  }
+  if (r.status === 401) {
+    showLogin('会话已失效，请重新登录');
+    return;
+  }
+  if (r.status !== 200) {
+    renderControls(null, errorText(r, '读取防护态势失败'));
+    return;
+  }
+  state.posture = r.body;
+  renderControls(r.body, '');
 }
 
 async function poll() {
@@ -185,6 +215,16 @@ function renderAgents(agents) {
     tr.appendChild(td(t ? fmtRate(t.totals.rxBytesPerSecond) : '—', 'num'));
     tr.appendChild(td(t ? fmtRate(t.totals.txBytesPerSecond) : '—', 'num'));
     tr.appendChild(td(t ? fmtInt((t.totals.rxBytes || 0) === 0 ? 0 : sumDrops(t)) : '—', 'num'));
+    const guard = document.createElement('td');
+    const pp = postureFor(a.agentId);
+    if (pp) {
+      guard.appendChild(badge('健康', pp.health && pp.health.state));
+      guard.appendChild(badge('回滚', pp.rollback && pp.rollback.state));
+      guard.appendChild(badge('漂移', pp.drift && pp.drift.state));
+    } else {
+      guard.textContent = '—';
+    }
+    tr.appendChild(guard);
     if (a.error) {
       tr.title = a.error;
     }
@@ -240,6 +280,60 @@ function renderRules(agents) {
     tr.appendChild(td(fmtBytes(r.bytes), 'num'));
     tbody.appendChild(tr);
   });
+}
+
+function chip(control) {
+  const box = document.createElement('div');
+  box.className = 'chip ' + (control.state || 'unknown');
+  box.title = control.detail || '';
+  const name = document.createElement('span');
+  name.className = 'name';
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  name.appendChild(dot);
+  name.appendChild(document.createTextNode(control.name || control.id || ''));
+  const detail = document.createElement('span');
+  detail.className = 'detail';
+  detail.textContent = control.detail || '';
+  box.appendChild(name);
+  box.appendChild(detail);
+  return box;
+}
+
+// renderControls paints the protection board. A missing posture is shown as an
+// explicit error row, never as a silently empty board.
+function renderControls(posture, errText) {
+  const box = $('controls');
+  while (box.firstChild) box.removeChild(box.firstChild);
+  if (!posture) {
+    const hint = document.createElement('span');
+    hint.className = 'hint';
+    hint.textContent = errText || '防护态势不可用';
+    box.appendChild(hint);
+    $('postureAt').textContent = '';
+    return;
+  }
+  (posture.controls || []).forEach(function (c) {
+    box.appendChild(chip(c));
+  });
+  $('postureAt').textContent = '更新于 ' + (posture.at ? posture.at.substring(11, 19) : '—') + '（每 5 秒）';
+}
+
+function postureFor(agentId) {
+  const p = state.posture;
+  if (!p || !p.agents) return null;
+  for (let i = 0; i < p.agents.length; i++) {
+    if (p.agents[i].agentId === agentId) return p.agents[i];
+  }
+  return null;
+}
+
+function badge(label, state) {
+  const span = document.createElement('span');
+  span.className = 'badge ' + (state || 'unknown');
+  span.textContent = label;
+  span.title = label + '：' + (state || 'unknown');
+  return span;
 }
 
 function drawSpark() {

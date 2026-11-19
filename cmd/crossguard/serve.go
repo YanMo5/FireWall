@@ -186,6 +186,7 @@ func serve(ctx context.Context, opts serveOptions) error {
 		Probe:        probe,
 		ProbeTimeout: opts.probeTimeout,
 		SessionTTL:   opts.sessionTTL,
+		TLS:          opts.tlsEnabled(),
 		Logger:       log,
 	}
 	if opts.localAgent {
@@ -201,6 +202,16 @@ func serve(ctx context.Context, opts serveOptions) error {
 		if lerr != nil {
 			return lerr
 		}
+		// The local host is a real data plane, not a placeholder: routing it through
+		// the same provider makes the posture probes (health, rollback armability,
+		// counters) work for it, and makes an apply to agt_local fail where it
+		// should - at the plane, not at "no transport configured".
+		cfg.Planes = management.DataPlaneProviderFunc(func(a management.Agent) (platform.DataPlane, error) {
+			if a.ID != local.ID {
+				return nil, fmt.Errorf("no agent transport is configured for agent %s (%s)", a.ID, a.OS)
+			}
+			return plane, nil
+		})
 		cfg.Stats = management.AgentStatsFunc(func(ctx context.Context, a management.Agent) (platform.Stats, error) {
 			return plane.GetStats(ctx)
 		})

@@ -35,6 +35,14 @@
   <section id="dashboard" class="hidden">
     <div id="banner" class="banner hidden"></div>
 
+    <section class="card controls-card">
+      <div class="card-head">
+        <h2>防护态势</h2>
+        <span id="postureAt" class="hint"></span>
+      </div>
+      <div id="controls" class="controls"><span class="hint">正在读取防护状态…</span></div>
+    </section>
+
     <div class="tiles">
       <div class="tile">
         <span>总入向</span>
@@ -71,7 +79,7 @@
         <div class="card-head"><h2>主机</h2><span class="hint">点击一行查看该主机的规则命中</span></div>
         <table id="agentsTable">
           <thead>
-            <tr><th>主机</th><th>系统</th><th>状态</th><th>入向</th><th>出向</th><th>丢包</th></tr>
+            <tr><th>主机</th><th>系统</th><th>状态</th><th>入向</th><th>出向</th><th>丢包</th><th>防护</th></tr>
           </thead>
           <tbody></tbody>
         </table>

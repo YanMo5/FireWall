@@ -111,6 +111,7 @@ TLS 下限由 `management.TLSConfig()` 统一给出（TLS 1.3，`h2`/`http/1.1`�
 | `POST` | `/api/v1/policies/{id}/apply` | `policy:apply` | `policy.apply` + `policy.apply.phase` | 安全下发（见第 5 节） |
 | `POST` | `/api/v1/policies/{id}/rollback` | `policy:rollback` | `policy.rollback` | 恢复历史版本，**只**走 `Applier.Rollback` |
 | `GET` | `/api/v1/traffic` | `agent:read` | - | 机群流量总览（大屏数据源）：每台上报主机的速率与规则命中，汇总为 fleet 合计 |
+| `GET` | `/api/v1/posture` | `agent:read` | - | 防护态势总览：TLS/RBAC/限流/登录制动/审计链/门禁/回滚武装/漂移/主机健康 |
 | `GET` | `/api/v1/agents` | `agent:read` | - | Agent 清单与心跳状态 |
 | `GET` | `/api/v1/agents/{id}/stats` | `agent:read` | - | 运行时计数（未接线时 `503 not_configured`） |
 | `GET` | `/api/v1/agents/{id}/traffic` | `agent:read` | - | 流量采样：接口字节/包速率 + 规则命中数；未接线时 `503 not_configured` |
@@ -159,6 +160,27 @@ crossguard serve -insecure-http -addr 127.0.0.1:8443 \
 `-local-agent` 把管理面所在主机登记为 agent（ID `agt_local`），每 15 秒心跳一次，
 并通过 `Traffic` 采样器把本机 `/proc/net/dev` 与 `nft` 规则计数送进大屏；
 非 Linux 主机上接口读数不可用，页面会显示采样错误而不是零值。
+
+## 防护态势（`/api/v1/posture`）
+
+大屏顶部那条「防护态势」来自这个接口：它把产品内建的检测与措施聚合成一个可渲染的状态板，
+每个条目只有四种状态：`ok`（成立）、`warn`（不成立/异常）、`idle`（健康但当前无对象，例如没有进行中的下发）、
+`unknown`（本部署无法回答，例如数据面没有实现该探针）。
+
+| id | 名称 | 判定依据 |
+| --- | --- | --- |
+| `tls` | 传输加密 | 监听是否启用 TLS（明文只允许回环） |
+| `rbac` | RBAC | 静态：3 角色 / 8 权限，未知默认拒绝 |
+| `rate-limit` | 限流 | 实际生效的三档速率 |
+| `login-lockout` | 登录制动 | 近 1 小时失败登录次数 + 锁定策略 |
+| `audit-chain` | 审计防篡改 | `VerifyAudit`：链完整性与尾部截断检测 |
+| `deny-audit` | 拒绝合规 | 近 1 小时被拒绝的请求数（超预算只记日志） |
+| `gates` | 策略门禁 | 策略生命周期计数（已应用/已回滚/草稿/中止） |
+| `rollback` | 回滚武装 | 逐台 `ValidateRollbackArmability`：武装/空闲/异常 |
+| `drift` | 规则漂移 | 逐台比对 `rulesetFingerprint` 与版本表 |
+
+每台主机还单独给出 `health` / `rollback` / `drift` / `policy` 四项探针结果，
+以及 `audit`（链状态）、`policies`（生命周期计数）、`access`（近 1 小时拒绝与登录统计）。
 | `GET` | `/api/v1/logs` | `log:read` | - | 数据面判决日志（AI_CONTEXT.md 9.2 字段） |
 | `GET` | `/api/v1/audit` | `audit:read` | `audit.read` | 审计查询；**读取审计本身也被审计** |
 | `GET` | `/api/v1/audit/verify` | `audit:read` | `audit.read` | 校验哈希链（第 6 节） |

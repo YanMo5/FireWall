@@ -57,6 +57,7 @@ func (s *Server) routeTable() []route {
 
 		// Observability.
 		{"GET /api/v1/traffic", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handleTrafficOverview},
+		{"GET /api/v1/posture", routeMeta{perm: PermAgentRead, resourceType: "agent"}, s.handlePosture},
 		{"GET /api/v1/logs", routeMeta{perm: PermLogRead, resourceType: "log"}, s.handleListLogs},
 		{"GET /api/v1/audit", routeMeta{perm: PermAuditRead, action: ActionAuditRead, resourceType: "audit"}, s.handleListAudit},
 		{"GET /api/v1/audit/verify", routeMeta{perm: PermAuditRead, action: ActionAuditRead, resourceType: "audit"}, s.handleVerifyAudit},
