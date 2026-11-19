@@ -66,6 +66,9 @@ type serveOptions struct {
 	localAgent bool
 	// procNetDev overrides the interface counter source (containers, WSL, tests).
 	procNetDev string
+	// nftPath overrides the nftables binary (distros disagree on /usr/sbin vs
+	// /sbin; containers and tests may not have it in the default location).
+	nftPath    string
 	sessionTTL time.Duration
 	logger     *slog.Logger
 	// listener is injected by tests (and by socket activation); nil means bind addr.
@@ -125,6 +128,8 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		"enroll this host as an agent and feed the dashboard its live traffic (single-node deployments)")
 	fs.StringVar(&opts.procNetDev, "proc-net-dev", "",
 		"per-interface counter source for -local-agent (default /proc/net/dev)")
+	fs.StringVar(&opts.nftPath, "nft-path", "",
+		"nftables binary used by -local-agent (default /usr/sbin/nft)")
 	fs.StringVar(&opts.adminUser, "admin-user", "", "username of the administrator created at first start")
 	password := fs.String("admin-password", "", "bootstrap administrator password (prefer "+adminPasswordEnv+")")
 	fs.StringVar(&opts.probeURL, "probe-url", "",
@@ -187,6 +192,7 @@ func serve(ctx context.Context, opts serveOptions) error {
 		plane, perr := linuxagent.NewNftPlane(linuxagent.Options{
 			Runner:     linuxagent.ExecRunner{},
 			ProcNetDev: opts.procNetDev,
+			NftPath:    opts.nftPath,
 		})
 		if perr != nil {
 			return perr
