@@ -32,8 +32,10 @@ type MemoryStore struct {
 	assignments map[string]map[string]AgentPolicy
 	logs        []LogEntry
 	audit       []AuditEntry
-	seq         int64
-	logSeq      int64
+	// hardening defaults to "everything on"; a fresh store never starts weakened.
+	hardening Hardening
+	seq       int64
+	logSeq    int64
 }
 
 // MemoryStore satisfies the port.
@@ -46,6 +48,7 @@ func NewMemoryStore(now func() time.Time) *MemoryStore {
 	}
 	return &MemoryStore{
 		now:         now,
+		hardening:   DefaultHardening(),
 		users:       make(map[string]User),
 		policies:    make(map[string]Policy),
 		versions:    make(map[string][]PolicyVersion),
@@ -139,6 +142,26 @@ func (m *MemoryStore) UserByUsername(ctx context.Context, username string) (User
 		return User{}, fmt.Errorf("%w: user %q", ErrNotFound, username)
 	}
 	return u, nil
+}
+
+// Hardening implements Store.
+func (m *MemoryStore) Hardening(ctx context.Context) (Hardening, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.hardening, nil
+}
+
+// SetHardening implements Store. The profile is validated here as well as in the
+// handler: a backend that accepts an unenforceable profile would silently weaken
+// every host that reads it.
+func (m *MemoryStore) SetHardening(ctx context.Context, h Hardening) error {
+	if err := h.Validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hardening = h
+	return nil
 }
 
 // UserByID implements Store.

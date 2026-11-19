@@ -104,6 +104,10 @@ type Store interface {
 	AppendLogs(ctx context.Context, entries []LogEntry) error
 	ListLogs(ctx context.Context, f LogFilter) ([]LogEntry, string, error)
 
+	// Hardening is the host-level protection profile (one per deployment today).
+	Hardening(ctx context.Context) (Hardening, error)
+	SetHardening(ctx context.Context, h Hardening) error
+
 	// Audit.
 	AppendAudit(ctx context.Context, e AuditEntry) (AuditEntry, error)
 	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, string, error)
