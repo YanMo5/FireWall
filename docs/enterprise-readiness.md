@@ -119,3 +119,15 @@
 | P0-1b PostgreSQL | ⏸ 待环境 | schema 与事务边界已冻结（`docs/postgres-schema.sql`，`5e52cf7`）；本机无驱动/无实例/离线，无法编译与验证 |
 
 > 结论：A、B 与 C 的可验证部分（单机持久化 + 断电恢复）已交付；PG 后端是环境阻塞项，不是设计或代码缺口。
+
+### 5.1 追加进展（同日）
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| 管理面 mTLS | ✅ | `-client-ca`；无客户端证书时握手失败，持证请求 200（`TestMutualTLSRequiresAClientCertificate`） |
+| 编译期锁死证明 | ✅ | 每个 `ApplyPolicy` 首句必须是票据门禁（AST 证明） |
+| 运行期最小权限 | ✅ | `packaging/crossguard.service` + `TestSystemdUnitIsLockedDown` |
+| 数据面抗滥用 | 🟡 四条基线（invalid 丢弃 / SYN 200每s / 按源新建 50每s / 按源并发 200），Kali `nft -c` 全部通过 | `b455be7` `f3a7707` `f147e2a` |
+| 基线 vs 指纹 | ✅ 决策：不进入共享指纹（ADR-0005），archtest 强制 | `9d38581` |
+| WFP 侧等价限速 | ⏳ P1 | 需驱动内 token bucket；未实现，已记为已知差异 |
+| PostgreSQL 后端 | ⏸ 环境阻塞 | 需驱动或实例（见 ADR-0004） |
