@@ -12,7 +12,7 @@ import (
 // an operator can inspect it and a future PostgreSQL migration can be written
 // against the same field names.
 type storeState struct {
-	Users       map[string]User                   `json:"users"`
+	Users       map[string]fileUser               `json:"users"`
 	Policies    map[string]Policy                 `json:"policies"`
 	Versions    map[string][]PolicyVersion        `json:"versions"`
 	Agents      map[string]Agent                  `json:"agents"`
@@ -28,7 +28,7 @@ func (m *MemoryStore) Snapshot() ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	st := storeState{
-		Users: m.users, Policies: m.policies, Versions: m.versions,
+		Users: toFileUsers(m.users), Policies: m.policies, Versions: m.versions,
 		Agents: m.agents, Assignments: m.assignments,
 		Logs: m.logs, Audit: m.audit, Seq: m.seq, LogSeq: m.logSeq,
 	}
@@ -44,9 +44,7 @@ func LoadSnapshot(data []byte, now func() time.Time) (*MemoryStore, error) {
 		return nil, fmt.Errorf("management: decode snapshot: %w", err)
 	}
 	m := NewMemoryStore(now)
-	if st.Users != nil {
-		m.users = st.Users
-	}
+	m.users = fromFileUsers(st.Users)
 	if st.Policies != nil {
 		m.policies = st.Policies
 	}
@@ -101,4 +99,45 @@ func SaveSnapshot(path string, m *MemoryStore) error {
 		return fmt.Errorf("management: publish snapshot: %w", err)
 	}
 	return nil
+}
+
+// fileUser is the on-disk shape of an account.
+//
+// User.PasswordHash is tagged json:"-" so the API can never leak it - which also
+// means a snapshot built from User would silently drop the credential and leave
+// every account unauthenticatable after a restart (found by the crash drill).
+// The disk shape therefore carries the hash explicitly.
+type fileUser struct {
+	ID           string     `json:"id"`
+	Username     string     `json:"username"`
+	PasswordHash string     `json:"passwordHash"`
+	Role         Role       `json:"role"`
+	MFAEnabled   bool       `json:"mfaEnabled"`
+	Disabled     bool       `json:"disabled"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	LastLoginAt  *time.Time `json:"lastLoginAt,omitempty"`
+}
+
+func toFileUsers(in map[string]User) map[string]fileUser {
+	out := make(map[string]fileUser, len(in))
+	for name, u := range in {
+		out[name] = fileUser{
+			ID: u.ID, Username: u.Username, PasswordHash: u.PasswordHash,
+			Role: u.Role, MFAEnabled: u.MFAEnabled, Disabled: u.Disabled,
+			CreatedAt: u.CreatedAt, LastLoginAt: u.LastLoginAt,
+		}
+	}
+	return out
+}
+
+func fromFileUsers(in map[string]fileUser) map[string]User {
+	out := make(map[string]User, len(in))
+	for name, f := range in {
+		out[name] = User{
+			ID: f.ID, Username: f.Username, PasswordHash: f.PasswordHash,
+			Role: f.Role, MFAEnabled: f.MFAEnabled, Disabled: f.Disabled,
+			CreatedAt: f.CreatedAt, LastLoginAt: f.LastLoginAt,
+		}
+	}
+	return out
 }
