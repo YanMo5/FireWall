@@ -189,6 +189,14 @@ func serve(ctx context.Context, opts serveOptions) error {
 	}
 	admin, err := bootstrapAdmin(ctx, store, opts.adminUser, opts.adminPassword, time.Now)
 	if err != nil {
+		// A durable store already holds the administrator on the second start-up.
+		// That is the normal restart path, not a conflict: reuse the account and
+		// keep the run idempotent.
+		if existing, uerr := store.UserByUsername(ctx, opts.adminUser); uerr == nil {
+			admin, err = existing, nil
+		}
+	}
+	if err != nil {
 		return err
 	}
 
