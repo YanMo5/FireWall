@@ -596,3 +596,55 @@ func TestRefusalCodeFallback(t *testing.T) {
 		t.Fatalf("RefusalCode(plain) = %q", got)
 	}
 }
+
+// TestRenderCountsEveryRule pins the monitoring hook in the ruleset: a counter per
+// rule is what lets "which rule matched" be answered from the kernel.
+func TestRenderCountsEveryRule(t *testing.T) {
+	cp := compiledLinux(t)
+	script, err := Render(cp)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	// A rule with direction "both" is emitted into two chains, so the counter is
+	// checked per emitted rule line rather than per compiled rule.
+	emitted := 0
+	for _, line := range strings.Split(script, "\n") {
+		if !strings.Contains(line, "comment \"id=") {
+			continue
+		}
+		emitted++
+		if !strings.Contains(line, " counter ") {
+			t.Fatalf("rule line has no counter: %q", line)
+		}
+	}
+	if emitted < len(cp.Rules) {
+		t.Fatalf("emitted %d rule lines, want at least %d", emitted, len(cp.Rules))
+	}
+}
+
+// TestRollbackStripsCounterValues pins the restore-file contract: nft prints
+// "counter packets N bytes M", which is only loadable by the version that printed
+// it, so the restore keeps the bare statement.
+func TestRollbackStripsCounterValues(t *testing.T) {
+	captured := "table inet cg {\n\tchain input {\n\t\tmeta nfproto ipv4 tcp dport 22 counter packets 12 bytes 840 accept comment \"id=allow-ssh prio=1\"\n\t}\n}\n"
+	script := buildRollbackScript(captured, time.Unix(0, 0))
+	if strings.Contains(script, "counter packets") || strings.Contains(script, "bytes 840") {
+		t.Fatalf("restore file kept the printed counter value:\n%s", script)
+	}
+	if !strings.Contains(script, "counter accept") {
+		t.Fatalf("restore file lost the counter statement:\n%s", script)
+	}
+}
+
+// TestStepsAreBounded pins that the command trace cannot grow without bound: the
+// traffic monitor runs a command per sample, and an agent left up for days must not
+// leak its own telemetry.
+func TestStepsAreBounded(t *testing.T) {
+	plane := newPlaneWith(t, &fakeRunner{}, nil)
+	for i := 0; i < maxRecordedSteps+64; i++ {
+		_, _ = plane.run(context.Background(), "nft", "list", "tables")
+	}
+	if got := len(plane.Steps()); got > maxRecordedSteps {
+		t.Fatalf("command trace holds %d entries, want at most %d", got, maxRecordedSteps)
+	}
+}

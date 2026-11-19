@@ -50,6 +50,9 @@ type Options struct {
 	// for the armed timer. The timer stays armed either way.
 	ImmediateRestore bool
 	Clock            func() time.Time
+	// ProcNetDev is the per-interface counter file Traffic reads (default
+	// /proc/net/dev). Tests point it at a fixture.
+	ProcNetDev string
 }
 
 // NftPlane is the Linux DataPlane implementation.
@@ -72,11 +75,17 @@ type NftPlane struct {
 	// confirm are already single-flight through prepareMu and the state machine.
 	runtimeMu sync.Mutex
 
+	procNetDev string
+
 	mu      sync.Mutex
 	steps   []string
 	pending *session
 	last    platform.Stats
 	logs    chan platform.LogEvent
+
+	// Last monitoring sample, kept only to derive rates on the next call.
+	lastTraffic   platform.Traffic
+	lastTrafficAt time.Time
 }
 
 // NewNftPlane builds a plane with production defaults.
@@ -95,6 +104,7 @@ func NewNftPlane(opts Options) (*NftPlane, error) {
 		probe:            opts.Probe,
 		immediateRestore: opts.ImmediateRestore,
 		clock:            opts.Clock,
+		procNetDev:       opts.ProcNetDev,
 		logs:             make(chan platform.LogEvent, 256),
 	}
 	if n.dir == "" {
@@ -117,6 +127,9 @@ func NewNftPlane(opts Options) (*NftPlane, error) {
 	}
 	if n.clock == nil {
 		n.clock = time.Now
+	}
+	if n.procNetDev == "" {
+		n.procNetDev = "/proc/net/dev"
 	}
 	return n, nil
 }
@@ -145,6 +158,11 @@ func (n *NftPlane) Steps() []string {
 	return out
 }
 
+// maxRecordedSteps bounds the command trace. The trace exists for tests and audit,
+// but the plane also runs commands on every traffic sample, so an agent polled for
+// days must not grow this slice without bound.
+const maxRecordedSteps = 512
+
 func (n *NftPlane) run(ctx context.Context, name string, args ...string) (string, error) {
 	// A hung command must not leave the protocol suspended between "snapshot
 	// captured" and "timer armed", where the host has no net at all.
@@ -155,6 +173,9 @@ func (n *NftPlane) run(ctx context.Context, name string, args ...string) (string
 	}
 	n.mu.Lock()
 	n.steps = append(n.steps, strings.TrimSpace(name+" "+strings.Join(args, " ")))
+	if len(n.steps) > maxRecordedSteps {
+		n.steps = append(n.steps[:0], n.steps[len(n.steps)-maxRecordedSteps:]...)
+	}
 	n.mu.Unlock()
 	return n.runner.Run(ctx, name, args...)
 }

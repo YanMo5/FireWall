@@ -47,6 +47,7 @@ usage:
   crossguard apply     -f policy.json [-target linux|windows] --dry-run
   crossguard serve     [-addr 127.0.0.1:8443] [-tls-cert cert.pem -tls-key key.pem]
                        -admin-user admin [-probe-url https://agent:9443/healthz]
+  crossguard monitor   [-interval 2s] [-count N] [-json] [-proc /proc/net/dev]
 
 flags:
   -f        policy document (JSON, apiVersion firewall/v1)
@@ -55,6 +56,12 @@ flags:
   -sample   preflight: run the L3 differential sampling matrix (default true)
   -l4       preflight: run the agent's nft --check dry-run (linux; needs nft)
   -dry-run  required for apply; prints the plan without changing the host
+
+monitor flags:
+  -interval  sampling interval (default 2s)
+  -count     number of samples to print (0 = until interrupted)
+  -json      emit one JSON object per sample
+  -proc      per-interface counter source (default /proc/net/dev)
 
 serve flags:
   -addr           listen address (default 127.0.0.1:8443)
@@ -106,6 +113,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runApply(args[1:], stdout, stderr)
 	case "serve":
 		return runServe(args[1:], stdout, stderr)
+	case "monitor":
+		return runMonitor(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return exitOK

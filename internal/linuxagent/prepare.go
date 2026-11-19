@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -416,10 +417,20 @@ func buildRollbackScript(scoped string, capturedAt time.Time) string {
 	b.WriteString("# an empty file: restoring nothing is fail-open.\n")
 	b.WriteString("destroy table inet " + TableName + "\n")
 	if s := strings.TrimSpace(scoped); s != "" {
-		b.WriteString(s)
+		b.WriteString(stripCounterValues(s))
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// counterValuesRE matches the numeric counter nft prints ("counter packets 12 bytes
+// 840"). The numbers are only loadable by the version that printed them, and
+// restoring a hit count is meaningless, so the restore file keeps the bare
+// "counter" statement instead.
+var counterValuesRE = regexp.MustCompile(`counter packets [0-9]+ bytes [0-9]+`)
+
+func stripCounterValues(s string) string {
+	return counterValuesRE.ReplaceAllString(s, "counter")
 }
 
 // isMissingTable distinguishes "the table is not there yet" from a capture

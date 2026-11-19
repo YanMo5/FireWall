@@ -138,6 +138,10 @@ func ruleExpr(r platform.CompiledRule, p platform.CompiledPolicy) string {
 	if !r.PortAny {
 		parts = append(parts, fmt.Sprintf("%s dport %s", r.Protocol, portExpr(r)))
 	}
+	// A counter per rule is what makes "which rule actually matched" answerable
+	// from the kernel instead of from a packet log. It counts packets that reach
+	// the statement, so it sits after the match conditions and before the verdict.
+	parts = append(parts, "counter")
 	if r.Log {
 		parts = append(parts, fmt.Sprintf("log prefix %q level info", logPrefix(p, r)))
 	}

@@ -112,7 +112,24 @@ TLS 下限由 `management.TLSConfig()` 统一给出（TLS 1.3，`h2`/`http/1.1`�
 | `POST` | `/api/v1/policies/{id}/rollback` | `policy:rollback` | `policy.rollback` | 恢复历史版本，**只**走 `Applier.Rollback` |
 | `GET` | `/api/v1/agents` | `agent:read` | - | Agent 清单与心跳状态 |
 | `GET` | `/api/v1/agents/{id}/stats` | `agent:read` | - | 运行时计数（未接线时 `503 not_configured`） |
+| `GET` | `/api/v1/agents/{id}/traffic` | `agent:read` | - | 流量采样：接口字节/包速率 + 规则命中数；未接线时 `503 not_configured` |
 | `GET` | `/api/v1/agents/{id}/drift` | `agent:read` | - | 与版本表里 `semanticFingerprint` 比对 |
+
+流量采样的返回体（`GET /agents/{id}/traffic`）：
+
+```json
+{
+  "at": "2026-11-19T10:00:00Z",
+  "interfaces": [{"name":"eth0","rxBytes":5000000,"rxBytesPerSecond":1024.5,
+                  "txBytes":2000000,"txBytesPerSecond":512.0,
+                  "rxPackets":4000,"rxDropped":0,"txPackets":1500,"txDropped":0}],
+  "rules": [{"ruleId":"allow-https","action":"accept","packets":120,"bytes":9800,"packetsPerSecond":2.0}],
+  "totals": {"rxBytes":5000000,"txBytes":2000000,"allowedPackets":120,"deniedPackets":30}
+}
+```
+
+`rules` 只在宿主机的 nft 支持 JSON 导出时存在；`*PerSecond` 是相对上一次采样的差分，
+计数器回退时归零。
 | `GET` | `/api/v1/logs` | `log:read` | - | 数据面判决日志（AI_CONTEXT.md 9.2 字段） |
 | `GET` | `/api/v1/audit` | `audit:read` | `audit.read` | 审计查询；**读取审计本身也被审计** |
 | `GET` | `/api/v1/audit/verify` | `audit:read` | `audit.read` | 校验哈希链（第 6 节） |

@@ -42,6 +42,20 @@ func (f AgentStatsFunc) Stats(ctx context.Context, a Agent) (platform.Stats, err
 	return f(ctx, a)
 }
 
+// AgentTraffic takes one live traffic sample from an agent: interface counters and
+// per-rule hit counters, with rates derived by the agent against its previous read.
+type AgentTraffic interface {
+	Traffic(ctx context.Context, a Agent) (platform.Traffic, error)
+}
+
+// AgentTrafficFunc adapts a function to AgentTraffic.
+type AgentTrafficFunc func(ctx context.Context, a Agent) (platform.Traffic, error)
+
+// Traffic implements AgentTraffic.
+func (f AgentTrafficFunc) Traffic(ctx context.Context, a Agent) (platform.Traffic, error) {
+	return f(ctx, a)
+}
+
 // DryRunReport is the L4 result: the target agent loaded the candidate into a
 // throwaway check and reported whether the kernel accepted it. It is transport
 // neutral so this package never imports a concrete agent.
@@ -90,6 +104,9 @@ type Config struct {
 
 	// Stats exposes agent counters; nil makes GET /agents/{id}/stats a 503.
 	Stats AgentStats
+	// Traffic exposes live traffic samples; nil makes GET /agents/{id}/traffic a
+	// 503 rather than an empty graph that reads as "no traffic".
+	Traffic AgentTraffic
 	// DryRun exposes the L4 agent check; nil makes POST /policies/{id}/dry-run a
 	// 503 rather than passing a compile-time check off as a runtime one.
 	DryRun AgentDryRunner

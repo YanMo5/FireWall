@@ -132,6 +132,28 @@ candidate-checked --(2b ok)--> snapshot-captured --(3 verified)--> armed
   IPv6，一个 v4 通配 allow 曾因此被静默放大到 v6。
 - 回环不再隐式放行。此前 `iif lo accept` 排在所有规则之前，任何针对 127.0.0.1 的
   deny 都会失效，而语义模型看不到这个例外。需要本机回环流量的策略必须显式放行它。
+
+## 4.5 流量数据监控
+
+监控由两个数据源合成，任何一个降级都不影响另一个：
+
+| 数据源 | 读法 | 提供什么 | 不可用时 |
+| --- | --- | --- | --- |
+| 内核接口计数 | `/proc/net/dev`（只读，无需 root） | 每接口 rx/tx 字节、包、错误、丢包 | **整个采样失败**（绝不返回全零） |
+| 规则命中计数 | `nft -j list table inet cg` | 每条规则的包数与字节数（按 `id=` 注释归属） | 规则视图为空，接口视图保留 |
+
+- 速率由 agent 对**上一次采样**做差分得到；计数器回退（接口重置、规则集重载）时速率归零，
+  不产生负值或尖峰。
+- 渲染器给每条规则加 `counter`，这是「哪条规则真的命中过」唯一可信的来源；
+  回滚文件在写入时会把这些数字（`counter packets N bytes M`）还原成裸 `counter`，
+  因为数字形式只对打印它的 nft 版本可加载，而恢复历史命中数本身没有意义。
+- 采样不改变运行时：只读 `/proc` 和 `nft list`。命令轨迹有 512 条上限，
+  长时间轮询不会让 agent 自己的遥测内存无限增长。
+
+对外两个入口：
+
+- 本机：`crossguard monitor [-interval 2s] [-count N] [-json] [-proc /proc/net/dev]`；
+- 管理面：`GET /api/v1/agents/{id}/traffic`（`agent:read`），未接线时 `503 not_configured`。
 ## 5. 命名规范与幂等性
 
 ```

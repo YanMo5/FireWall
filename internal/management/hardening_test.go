@@ -308,3 +308,50 @@ func TestRedundantRuleIsAWarningNotABlock(t *testing.T) {
 		t.Fatalf("warning code = %s, want %s", res.Warnings[0].Code, policy.CodeRedundantRule)
 	}
 }
+
+// TestAgentTrafficEndpoint pins the monitoring read: a live sample is returned as
+// the platform wire shape, an unconfigured deployment says so instead of drawing an
+// empty graph, and an unknown agent is still a 404.
+func TestAgentTrafficEndpoint(t *testing.T) {
+	sample := platform.Traffic{
+		At:         "2026-01-01T00:00:00Z",
+		Interfaces: []platform.InterfaceTraffic{{Name: "eth0", RxBytes: 2048, RxBytesPerSecond: 1024}},
+		Totals:     platform.TrafficTotals{RxBytes: 2048, RxBytesPerSecond: 1024},
+	}
+	env := newTestEnv(t, func(c *Config) {
+		c.Traffic = AgentTrafficFunc(func(context.Context, Agent) (platform.Traffic, error) {
+			return sample, nil
+		})
+	})
+	seedAgent(t, env, "agt_1", platform.TargetLinux, AgentOnline, 0)
+	viewer := env.token("viewer")
+
+	status, body := env.call(http.MethodGet, "/api/v1/agents/agt_1/traffic", nil, viewer)
+	if status != http.StatusOK {
+		t.Fatalf("traffic = %d %v; want 200", status, body)
+	}
+	ifaces, _ := body["interfaces"].([]any)
+	if len(ifaces) != 1 {
+		t.Fatalf("interfaces = %v, want one", body["interfaces"])
+	}
+	one, _ := ifaces[0].(map[string]any)
+	if one["name"] != "eth0" || one["rxBytesPerSecond"] != float64(1024) {
+		t.Fatalf("interface = %v", one)
+	}
+	totals, _ := body["totals"].(map[string]any)
+	if totals["rxBytesPerSecond"] != float64(1024) {
+		t.Fatalf("totals = %v", totals)
+	}
+
+	if status, _ := env.call(http.MethodGet, "/api/v1/agents/nope/traffic", nil, viewer); status != http.StatusNotFound {
+		t.Fatalf("unknown agent = %d, want 404", status)
+	}
+
+	plain := newTestEnv(t, nil)
+	seedAgent(t, plain, "agt_1", platform.TargetLinux, AgentOnline, 0)
+	admin := plain.token("admin")
+	status, body = plain.call(http.MethodGet, "/api/v1/agents/agt_1/traffic", nil, admin)
+	if status != http.StatusServiceUnavailable || codeOf(t, body) != CodeNotConfigured {
+		t.Fatalf("unconfigured traffic = %d %v; want 503 %s", status, body, CodeNotConfigured)
+	}
+}

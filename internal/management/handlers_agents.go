@@ -76,6 +76,35 @@ func (s *Server) handleAgentStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, stats)
 }
 
+// handleAgentTraffic implements GET /agents/{id}/traffic.
+//
+// The sample is read on demand rather than cached in the control plane: a cached
+// graph is exactly how an operator ends up looking at a host that stopped
+// reporting an hour ago and calling it idle.
+func (s *Server) handleAgentTraffic(w http.ResponseWriter, r *http.Request) {
+	a, err := s.store.AgentByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if s.cfg.Traffic == nil {
+		writeError(w, unavailable(CodeNotConfigured,
+			"traffic monitoring is not configured in this deployment"))
+		return
+	}
+	sample, err := s.cfg.Traffic.Traffic(r.Context(), a)
+	if err != nil {
+		if platform.StatusOf(err) == http.StatusLocked {
+			writeError(w, newError(http.StatusLocked, CodeSafetyPrecondition,
+				"agent %s cannot report traffic: %v", a.ID, err))
+			return
+		}
+		writeError(w, unavailable(CodeAgentUnreachable, "agent %s did not answer: %v", a.ID, err))
+		return
+	}
+	writeJSON(w, http.StatusOK, sample)
+}
+
 // handleAgentDrift implements GET /agents/{id}/drift.
 //
 // The comparison is between two recorded facts (the assignment row and the agent's
