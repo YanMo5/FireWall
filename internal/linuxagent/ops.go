@@ -28,6 +28,13 @@ func (n *NftPlane) ApplyPolicy(ctx context.Context, t platform.SafetyTicket, p p
 		return err
 	}
 
+	// prepareMu also guards the load. A concurrent PrepareSafeApply rewrites
+	// candidate.nft, and a load that raced it would either read a different
+	// artefact than the one it verified (caught by the byte comparison below) or
+	// install a candidate nobody armed a timer for.
+	n.prepareMu.Lock()
+	defer n.prepareMu.Unlock()
+
 	// A load and an operator rollback must never interleave: both rewrite the
 	// live ruleset, and only one of them may decide what is running.
 	n.runtimeMu.Lock()
@@ -263,6 +270,10 @@ func (n *NftPlane) ValidateRollbackArmability(ctx context.Context) error {
 // session started, so the caller is told the truth about what was restored
 // instead of being asked to trust that "version 3" was re-rendered.
 func (n *NftPlane) Rollback(ctx context.Context, version string) error {
+	// Same order as ApplyPolicy: prepareMu, then runtimeMu.
+	n.prepareMu.Lock()
+	defer n.prepareMu.Unlock()
+
 	n.runtimeMu.Lock()
 	defer n.runtimeMu.Unlock()
 
