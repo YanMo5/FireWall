@@ -480,3 +480,36 @@ func TestDefaultArmDurationMatchesLinux(t *testing.T) {
 		t.Fatal("clock must be wired")
 	}
 }
+
+// TestPrepareRefusesToStackWatchdogs pins the rule the Linux agent also had to
+// learn: a second watchdog may not be armed over a live one. The first would be
+// orphaned, and it would restore a stale snapshot minutes later while the API
+// reports the newer policy as applied.
+func TestPrepareRefusesToStackWatchdogs(t *testing.T) {
+	cp := compiledWindows(t)
+	w := newPlane(t, newFakeDriver())
+	ctx := context.Background()
+
+	if _, err := w.PrepareSafeApply(ctx, cp); err != nil {
+		t.Fatalf("first prepare: %v", err)
+	}
+	if _, err := w.PrepareSafeApply(ctx, cp); !errors.Is(err, platform.ErrRollbackNotArmed) {
+		t.Fatalf("a second prepare over a live watchdog must be refused, got %v", err)
+	}
+}
+
+// TestAbortIsBoundToItsTicket pins that an abort carrying another apply's ticket
+// cannot decide the fate of this session's watchdog.
+func TestAbortIsBoundToItsTicket(t *testing.T) {
+	cp := compiledWindows(t)
+	w := newPlane(t, newFakeDriver())
+	ctx := context.Background()
+	e := newEngine(t, w, func(context.Context) error { return nil })
+
+	if _, err := e.Apply(ctx, cp); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if err := w.AbortApply(ctx, platform.SafetyTicket{ID: "other"}, nil); err == nil {
+		t.Fatal("abort for a foreign ticket must be refused when the session has its own")
+	}
+}

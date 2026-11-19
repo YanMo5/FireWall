@@ -47,6 +47,12 @@ func (w *WfpPlane) AbortApply(ctx context.Context, t platform.SafetyTicket, caus
 	if sess == nil {
 		return fmt.Errorf("windowsagent: abort for unknown ticket %q", t.ID)
 	}
+	// Bound to the ticket: an abort that belongs to another apply must not decide
+	// the fate of this one's watchdog. Before the load the session has no ticket
+	// id yet, which is legal.
+	if sess.ticketID != "" && sess.ticketID != t.ID {
+		return fmt.Errorf("windowsagent: abort for ticket %q, but the session belongs to ticket %q", t.ID, sess.ticketID)
+	}
 	if w.immediateRestore {
 		if err := w.driver.RestoreSnapshot(ctx, sess.snapshotID); err != nil {
 			return fmt.Errorf("windowsagent: immediate restore failed (watchdog remains armed): %w", err)
@@ -72,8 +78,16 @@ func (w *WfpPlane) Rollback(ctx context.Context, version string) error {
 	w.mu.Lock()
 	sess := w.pending
 	w.mu.Unlock()
-	if sess == nil {
+	if sess == nil || sess.snapshotID == "" {
 		return fmt.Errorf("windowsagent: no snapshot available for version %q", version)
+	}
+	if sess.watchdogID == "" {
+		// Without a watchdog there is nothing that proves which ruleset the
+		// snapshot belongs to; restoring anyway would be a guess about the host.
+		return fmt.Errorf("windowsagent: session for version %q has no watchdog; refusing to restore an unattributed snapshot", version)
+	}
+	if !sess.armed && !sess.confirmed {
+		return fmt.Errorf("windowsagent: session for version %q has no armed rollback and was never confirmed; nothing to roll back", version)
 	}
 	if err := w.driver.RestoreSnapshot(ctx, sess.snapshotID); err != nil {
 		return fmt.Errorf("windowsagent: restore snapshot failed: %w", err)
@@ -82,6 +96,12 @@ func (w *WfpPlane) Rollback(ctx context.Context, version string) error {
 	if err := w.driver.DisarmWatchdog(ctx, sess.watchdogID); err != nil {
 		return fmt.Errorf("windowsagent: disarm after rollback failed: %w", err)
 	}
+	w.mu.Lock()
+	// The ruleset is the snapshot again: this session no longer describes what is
+	// live, so it must not authorise a later confirm or drift comparison.
+	sess.armed = false
+	sess.confirmed = false
+	w.mu.Unlock()
 	return nil
 }
 

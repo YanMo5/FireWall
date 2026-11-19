@@ -21,6 +21,18 @@ func (w *WfpPlane) PrepareSafeApply(ctx context.Context, p platform.CompiledPoli
 		return platform.ArmEvidence{}, fmt.Errorf("%w: driver status %q (a safe switch is impossible)", platform.ErrRollbackNotArmed, status)
 	}
 
+	// A previous watchdog that is still armed owns the only restore point for the
+	// ruleset in front of us. Arming a second one would leave the first with no
+	// owner, and it would restore a stale snapshot minutes later - the same
+	// "baseline moved onto the candidate" failure the Linux agent had.
+	w.mu.Lock()
+	prev := w.pending
+	w.mu.Unlock()
+	if prev != nil && prev.armed && !prev.confirmed {
+		return platform.ArmEvidence{}, fmt.Errorf("%w: a previous apply is still armed (watchdog %s); confirm, abort or let it restore before preparing another",
+			platform.ErrRollbackNotArmed, prev.watchdogID)
+	}
+
 	snapshotID, filters, err := w.driver.SnapshotFilters(ctx)
 	if err != nil {
 		return platform.ArmEvidence{}, fmt.Errorf("windowsagent: cannot snapshot live filters: %w", err)
