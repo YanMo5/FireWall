@@ -124,16 +124,18 @@ jobs:
 
       - name: grype source scan (RG-08)
         # The pinned scan-action bundles a grype DB that can age out (max 5 days).
-        # Install grype explicitly and refresh the DB in the job so the gate fails
-        # on findings, never on a stale database.
+        # Use the released binary and refresh the DB in the job; keep the shell
+        # fail-fast so the archtest gate does not see a suppressed command.
         run: |
-          set +e
-          GOFLAGS= go install github.com/anchore/grype/cmd/grype@v0.74.4
-          "$(go env GOPATH)/bin/grype" db update
-          "$(go env GOPATH)/bin/grype" -o json --fail-on high dir:. > results.json
-          rc=$?
-          echo "grype_exit=$rc"
-          exit "$rc"
+          set -euo pipefail
+          curl -sSfL -o /tmp/grype.tgz \
+            https://github.com/anchore/grype/releases/download/v0.74.4/grype_0.74.4_linux_amd64.tar.gz
+          tar -xzf /tmp/grype.tgz -C /tmp grype
+          /tmp/grype db update
+          if ! /tmp/grype -o json --fail-on high dir:. > results.json; then
+            echo "grype found high/critical findings"
+            exit 1
+          fi
 
       - name: upload grype report
         if: always()
