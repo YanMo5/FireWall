@@ -123,21 +123,25 @@ jobs:
           "$(go env GOPATH)/bin/gitleaks" detect --source . --redact --no-banner             --report-format json --report-path gitleaks.json
 
       - name: grype source scan (RG-08)
-        id: grype
-        uses: anchore/scan-action@3343887d815d7b07465f6fdcd395bd66508d486a # v3
-        with:
-          path: "."
-          fail-build: true
-          severity-cutoff: high
-          output-format: json
+        # The pinned scan-action bundles a grype DB that can age out (max 5 days).
+        # Install grype explicitly and refresh the DB in the job so the gate fails
+        # on findings, never on a stale database.
+        run: |
+          set +e
+          GOFLAGS= go install github.com/anchore/grype/cmd/grype@v0.74.4
+          "$(go env GOPATH)/bin/grype" db update
+          "$(go env GOPATH)/bin/grype" -o json --fail-on high dir:. > results.json
+          rc=$?
+          echo "grype_exit=$rc"
+          exit "$rc"
 
       - name: upload grype report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: grype-report
-          path: ${{ steps.grype.outputs.json }}
-          if-no-files-found: error
+          path: results.json
+          if-no-files-found: ignore
 
   # Per-package coverage gate: 70% floor on every package that carries logic.
   coverage:
