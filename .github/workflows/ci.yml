@@ -129,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSfL -o /tmp/grype.tgz \
-            https://github.com/anchore/grype/releases/download/v0.74.4/grype_0.74.4_linux_amd64.tar.gz
+            https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz
           tar -xzf /tmp/grype.tgz -C /tmp grype
           /tmp/grype db update
           if ! /tmp/grype -o json --fail-on high dir:. > results.json; then
