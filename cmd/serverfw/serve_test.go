@@ -585,3 +585,24 @@ func TestServeLocalAgentEnrollsTheHost(t *testing.T) {
 		t.Fatal("serve did not stop")
 	}
 }
+
+func TestOrDash(t *testing.T) {
+	if orDash("") != "\u2014" || orDash("x") != "x" {
+		t.Fatal("orDash")
+	}
+}
+
+func TestSyslogTLSConfigEdges(t *testing.T) {
+	if c, err := (serveOptions{syslogAddr: "tcp://127.0.0.1:514"}).syslogTLSConfig(); err != nil || c != nil {
+		t.Fatalf("plain syslog = %v, %v", c, err)
+	}
+	if _, err := (serveOptions{syslogAddr: "tcp://127.0.0.1:514", syslogCA: "x"}).syslogTLSConfig(); err == nil {
+		t.Fatal("TLS material with plaintext syslog must be refused")
+	}
+	if _, err := (serveOptions{syslogAddr: "tls://127.0.0.1:6514", syslogCert: "x"}).syslogTLSConfig(); err == nil {
+		t.Fatal("cert without key must be refused")
+	}
+	if _, err := (serveOptions{syslogAddr: "tls://127.0.0.1:6514", syslogCA: filepath.Join(t.TempDir(), "missing")}).syslogTLSConfig(); err == nil {
+		t.Fatal("missing CA must be refused")
+	}
+}

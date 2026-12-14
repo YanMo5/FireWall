@@ -63,6 +63,7 @@
 | `cmd/serverfw/audit_seal.go` | `audit-seal`：为旧数据目录补写审计链头见证（`store.json.audit-head`），已有见证不覆盖 | 只允许缺失见证时迁移；已存在但不匹配必须拒绝，不能靠覆盖掩盖回滚 |
 | `cmd/serverfw/logingest.go` | journald nft 日志消费者：批量 `AppendLogs`，500ms/256 行 flush；流关闭自动重连 | 只消费 `CG policy=...` 内核行；批量失败丢弃并告警，不阻塞管理面 |
 | `cmd/serverfw/logingest_test.go` | 模拟 journald 流结束/重连，验证第二段日志进入 store | 不覆盖真实 journald 权限/轮转 |
+| `cmd/serverfw/serve_tls_test.go` | syslog TLS CA/client cert 与非法 PEM 分支 | 不覆盖真实 SIEM 证书链 |
 | `cmd/serverfw/*_test.go` | `main`、`validate`、`compile`、`apply`、`preflight`、`serve`、`monitor` 的单测 | 断言 CLI 行为等价于断言契约，改文案要同步测试 |
 
 ### 3.2 `internal/policy/` —— 统一策略模型

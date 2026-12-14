@@ -107,3 +107,74 @@ func TestRemoteErrorPreservesCode(t *testing.T) {
 		t.Fatal("coded refusal was flattened")
 	}
 }
+
+func TestOutboundProxyAllMethods(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	plane := &fakePlane{}
+	loop, err := StartOutboundLoop(ctx, plane, "agt_local")
+	if err != nil {
+		t.Fatalf("start outbound: %v", err)
+	}
+	defer loop.Close()
+	ticket := platform.SafetyTicket{ID: "t", Fingerprint: "f"}
+	if err := loop.Proxy.ProbeManagementReachability(ctx, ticket); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if err := loop.Proxy.ConfirmApply(ctx, ticket); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if err := loop.Proxy.AbortApply(ctx, ticket, errors.New("cause")); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	if err := loop.Proxy.Rollback(ctx, "1"); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if err := loop.Proxy.HealthCheck(ctx); err != nil {
+		t.Fatalf("health: %v", err)
+	}
+	if _, err := loop.Proxy.StreamLogs(ctx); err == nil {
+		t.Fatal("StreamLogs must be unsupported")
+	}
+}
+
+func TestRemoteErrorFormat(t *testing.T) {
+	if got := (&RemoteError{CodeValue: "x", Message: "y"}).Error(); got != "x: y" {
+		t.Fatalf("coded error = %q", got)
+	}
+	if got := (&RemoteError{Message: "y"}).Error(); got != "agent rpc: y" {
+		t.Fatalf("plain error = %q", got)
+	}
+}
+
+func TestServerInvokeDispatch(t *testing.T) {
+	ctx := context.Background()
+	s := &Server{plane: &fakePlane{stats: platform.Stats{Version: 1}}}
+	cases := []struct {
+		method string
+		body   string
+	}{
+		{"PrepareSafeApply", "{\"policy\":{}}"},
+		{"ApplyPolicy", "{\"ticket\":{},\"policy\":{}}"},
+		{"ProbeManagementReachability", "{\"ticket\":{}}"},
+		{"ConfirmApply", "{\"ticket\":{}}"},
+		{"AbortApply", "{\"ticket\":{},\"cause\":\"x\"}"},
+		{"Rollback", "{\"version\":\"1\"}"},
+		{"GetStats", "{}"},
+		{"HealthCheck", "{}"},
+	}
+	for _, c := range cases {
+		if _, err := s.invoke(ctx, request{Method: c.method, Payload: []byte(c.body)}); err != nil {
+			t.Fatalf("%s: %v", c.method, err)
+		}
+	}
+	if _, err := s.invoke(ctx, request{Method: "StreamLogs"}); err == nil {
+		t.Fatal("StreamLogs must fail")
+	}
+	if _, err := s.invoke(ctx, request{Method: "unknown"}); err == nil {
+		t.Fatal("unknown method must fail")
+	}
+	if _, err := s.invoke(ctx, request{Method: "PrepareSafeApply", Payload: []byte("{")}); err == nil {
+		t.Fatal("invalid payload must fail")
+	}
+}
