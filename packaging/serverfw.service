@@ -1,0 +1,44 @@
+[Unit]
+Description=CrossGuard management plane
+After=network-online.target crossguard-restore.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=crossguard
+Group=crossguard
+# Only the capability needed to read/write nftables; nothing else.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+# Runtime state lives in StateDirectory; the rest of the filesystem is read-only.
+StateDirectory=crossguard
+StateDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# First start only: the installer writes CROSSGUARD_ADMIN_PASSWORD here (0600,
+# root:root), the service consumes it to create the administrator, and the file
+# may then be deleted. Later starts reuse the account in -data-dir and need no
+# password. The leading '-' keeps the unit startable once the file is gone.
+EnvironmentFile=-/etc/crossguard/bootstrap.env
+# Optional audit-head HMAC key (CROSSGUARD_AUDIT_KEY), root:root 0600. Keep it
+# outside /var/lib/crossguard so a store+head rewrite cannot forge the witness.
+EnvironmentFile=-/etc/crossguard/audit.env
+ExecStart=/usr/local/bin/serverfw serve -addr 0.0.0.0:8443 -tls-cert /etc/crossguard/tls/cert.pem -tls-key /etc/crossguard/tls/key.pem -probe-url https://control.example/healthz -data-dir /var/lib/crossguard -admin-user admin
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

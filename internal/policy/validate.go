@@ -21,6 +21,9 @@ const (
 	CodeInvalidPort   Code = "schema.invalid_port"
 	CodeDuplicateID   Code = "schema.duplicate_rule_id"
 	CodeUnsupportedV6 Code = "schema.unsupported_address_family"
+	// CodeDuplicateService: two catalog entries with one name. The name becomes
+	// the generated rule id, so a duplicate would silently shadow a service.
+	CodeDuplicateService Code = "schema.duplicate_service"
 
 	// L2: static semantics.
 	CodePriorityConflict Code = "semantics.priority_conflict"

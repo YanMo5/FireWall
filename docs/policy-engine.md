@@ -8,17 +8,17 @@ dry-run 的实现位置与契约。所有结论都能在代码与测试中找到
 | 层 | 检查内容 | 实现位置 | 失败处理 |
 | --- | --- | --- | --- |
 | L1 语法 | JSON Schema（字段、枚举、CIDR/端口/协议/方向合法性）+ Go 侧范围与语义初筛 | `schemas/firewall-v1.schema.json`、`internal/policy/validate_schema.go` | **拒绝保存**（`code=schema.*`） |
-| L2 静态语义 | 同优先级冲突、冗余规则、不可达规则 | `internal/policy/validate_semantics.go` | **拒绝编译**（`semantics.priority_conflict` / `semantics.redundant_rule` / `semantics.unreachable_rule`） |
+| L2 静态语义 | 同优先级冲突、冗余规则、不可达规则、声明式管理通道可锁定性 | `internal/policy/validate_semantics.go`、`internal/policy/management.go` | **拒绝编译**（`semantics.priority_conflict` / `semantics.redundant_rule` / `semantics.unreachable_rule` / `semantics.management_lockout`） |
 | L3 跨平台语义预检 | Linux(nft) / Windows(WFP) 目标模型上的允许-拒绝矩阵抽样比对；目标无法表达的选择器 | `internal/semantic/compare.go`、`internal/semantic/matrix.go`、`internal/compiler/compiler.go` | **阻止下发并报告差异**（`semantics.platform_unsupported` / 矩阵 diff） |
-| L4 运行时 dry-run | 目标 Agent 上 `nft --check --file` 等价验证，不改变运行时 | `internal/linuxagent/check.go`（`NftPlane.DryRun`） | **阻止下发** |
+| L4 运行时 dry-run | 目标 Agent 上 `nft --check --file` 等价验证，不改变运行时 | `internal/agent/linux/check.go`（`NftPlane.DryRun`） | **阻止下发** |
 
 单一入口：
 
 ```bash
-crossguard validate  -f policy.json [-target linux|windows|all]   # L1+L2（+逐目标可表达性）
-crossguard preflight -f policy.json [-sample=false] [-l4]         # L1 → L2 → L3 →（可选）L4
-crossguard compile   -f policy.json -target linux -o artefact.json
-crossguard apply     -f policy.json --dry-run                     # 只打印计划
+serverfw validate  -f policy.json [-target linux|windows|all]   # L1+L2（+逐目标可表达性）
+serverfw preflight -f policy.json [-sample=false] [-l4]         # L1 → L2 → L3 →（可选）L4
+serverfw compile   -f policy.json -target linux -o artefact.json
+serverfw apply     -f policy.json --dry-run                     # 只打印计划
 ```
 
 `preflight` 的报告里 `layers` 只列出**真正跑过**的层：没有执行 `-l4` 时不会出现
@@ -46,8 +46,41 @@ Schema 自身声明：`"$schema": "https://json-schema.org/draft/2020-12/schema"
 # yaml-language-server: $schema=../schemas/firewall-v1.schema.json
 ```
 
+### 2.1 服务器侧的两个模型扩展（ADR-0006）
+
+**服务目录 `spec.services`**（S2）把"这台服务器暴露什么"写成服务，而不是五元组：
+
+```json
+{"name": "ssh", "priority": 100, "protocol": "tcp", "port": "22",
+ "allowFrom": ["10.20.0.0/16"], "log": true}
+```
+
+编译期把它展开为**普通入向 allow 规则**：每个 `allowFrom` 生成一条，id 为
+`svc-<name>`（多来源时追加 `-1`、`-2`）。因此：
+
+- 目录条目参与 L2 冲突/冗余判定，也会被 L3 抽样；
+- 目录条目计入 `SemanticFingerprint`（它就是规则），但 `CompiledPolicy.services`
+  只是给人看的元数据，不参与指纹；
+- 规则 id 命名空间 `svc-` 由目录占用：手写同 id 规则会得到 `schema.duplicate_rule_id`；
+- `allowFrom` 必填，`"any"` 必须显式写出来，没有隐式公开。
+
+**声明式管理通道 `spec.management`**（S1）声明操作员用来修复主机的通道：
+
+```json
+{"name": "ssh", "protocol": "tcp", "port": "22", "source": "10.20.0.0/16"}
+```
+
+L2 用与编译产物相同的首命中顺序模拟"从声明来源到声明端口"的单个报文；判定不是
+allow（包括落到默认动作）就以 `semantics.management_lockout` 阻断。运行时还有第二道：
+以 `-local-agent` 运行时，管理面知道自己监听的端口，若候选策略没有任何入向 allow
+覆盖该端口（或更早有一条无条件 deny），`apply` 在改动任何主机之前返回
+`423 management.lockout_risk`。静态与运行时两半互补：前者不需要主机，后者不需要
+作者声明。
+
 示例：`examples/edge-web.json`（机器消费）与 `examples/edge-web.yaml`
-（人读镜像）、`examples/linux-baseline.json`（CI 冒烟）。
+（人读镜像）、`examples/linux-baseline.json`（CI 冒烟）、
+`examples/server-web.json`（服务目录 + 管理通道 + 最小出向，CI 门禁）。
+
 `internal/policy/schema_test.go` 校验：Schema 枚举与 Go 常量一致、端口正则
 可用、示例可通过 L1/L2、YAML 与 JSON 的规则 id 一致。
 
@@ -152,12 +185,12 @@ func (r MatrixReport) OK() bool
 4. `OK()` 为 false 时上游必须阻止下发；**矩阵 diff 不接受 `knownDivergences`
    豁免**（该列表只作用于 fixture 中逐条声明的 packet）。
 
-CI：`go test -run Matrix ./internal/semantic/` + `crossguard preflight` 两个
+CI：`go test -run Matrix ./internal/semantic/` + `serverfw preflight` 两个
 示例策略；任一侧语义漂移即构建失败。
 
 ## 5. L4 运行时 dry-run
 
-`internal/linuxagent/check.go`：
+`internal/agent/linux/check.go`：
 
 ```go
 const L4DryRunMechanism = "nft --check --file <temp candidate>"

@@ -1,0 +1,346 @@
+name: release
+
+# A G4 release is not "the tag built". It is a tag build plus SBOM, keyless
+# cosign signatures, SLSA provenance, dependency/vulnerability evidence, and a
+# Windows MSI/driver signing run. The gate job refuses to publish if any of those
+# evidence directories is absent.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "immutable tag to release (for example v1.0.0)"
+        required: true
+      windows_run_id:
+        description: "workflow run id that uploaded the windows-evidence artifact (MSI + driver signing)"
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      evidence: ${{ steps.build.outputs.evidence }}
+      hashes: ${{ steps.hash.outputs.hashes }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+
+      - name: setup go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: build (reproducible, tagged)
+        id: build
+        env:
+          VERSION: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          evidence="evidence/release/${VERSION}/${stamp}"
+          echo "EVIDENCE=$evidence" >> "$GITHUB_ENV"
+          echo "evidence=$evidence" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          COMMIT="$(git rev-parse HEAD)"
+          EVIDENCE="$evidence" VERSION="$VERSION" COMMIT="$COMMIT" \
+            WORKFLOW_RUN_URL="$WORKFLOW_RUN_URL" bash scripts/release/build.sh
+
+      - name: hash subjects for provenance
+        id: hash
+        run: |
+          set -euo pipefail
+          hashes="$(cd "$EVIDENCE" && sha256sum dist/* | base64 -w0)"
+          echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+
+      - name: upload build evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-build
+          path: ${{ steps.build.outputs.evidence }}
+          if-no-files-found: error
+
+  sbom:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: download build evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-build
+          path: .
+      - name: ensure SBOM directory
+        run: mkdir -p "${{ needs.build.outputs.evidence }}/sbom"
+      - name: source SBOM (SPDX)
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: ${{ needs.build.outputs.evidence }}/sbom/source.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+          syft-version: v1.57.2
+      - name: source SBOM (CycloneDX)
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: ${{ needs.build.outputs.evidence }}/sbom/source.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+          syft-version: v1.57.2
+      - name: per-artifact SBOM (linux amd64)
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          file: ${{ needs.build.outputs.evidence }}/dist/serverfw_linux_amd64
+          format: spdx-json
+          output-file: ${{ needs.build.outputs.evidence }}/sbom/serverfw_linux_amd64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+          syft-version: v1.57.2
+      - name: per-artifact SBOM (linux arm64)
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          file: ${{ needs.build.outputs.evidence }}/dist/serverfw_linux_arm64
+          format: spdx-json
+          output-file: ${{ needs.build.outputs.evidence }}/sbom/serverfw_linux_arm64.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+          syft-version: v1.57.2
+      - name: per-artifact SBOM (windows amd64)
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          file: ${{ needs.build.outputs.evidence }}/dist/serverfw_windows_amd64.exe
+          format: spdx-json
+          output-file: ${{ needs.build.outputs.evidence }}/sbom/serverfw_windows_amd64.exe.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+          syft-version: v1.57.2
+      - name: upload SBOM evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-sbom
+          path: ${{ needs.build.outputs.evidence }}
+          if-no-files-found: error
+
+  sign:
+    needs: [build, sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: download build evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-build
+          path: .
+      - name: download SBOM evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-sbom
+          path: .
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        with:
+          cosign-release: v2.6.1
+      - name: sign artifacts and SBOM attestations
+        env:
+          EVIDENCE: ${{ needs.build.outputs.evidence }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          GOFLAGS=-mod=readonly bash scripts/release/sign.sh
+      - name: upload signature evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-sign
+          path: ${{ needs.build.outputs.evidence }}
+          if-no-files-found: error
+
+  provenance:
+    needs: build
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@f7dd8c54c2067bafc12ca7a55595d5ee9b75204a # v2.1.0
+    with:
+      base64-subjects: ${{ needs.build.outputs.hashes }}
+      provenance-name: provenance.intoto.jsonl
+      upload-assets: false
+
+  vuln:
+    needs: [build, sbom]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: read
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: setup go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: download build evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-build
+          path: .
+      - name: download SBOM evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-sbom
+          path: .
+      - name: govulncheck and gitleaks
+        env:
+          EVIDENCE: ${{ needs.build.outputs.evidence }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE/vuln"
+          GOFLAGS= go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          GOFLAGS= go install github.com/zricethezav/gitleaks/v8@v8.18.4
+          "$(go env GOPATH)/bin/govulncheck" ./... > "$EVIDENCE/vuln/govulncheck.txt"
+          "$(go env GOPATH)/bin/gitleaks" detect --source . --redact --no-banner \
+            --report-format json --report-path "$EVIDENCE/vuln/gitleaks.json"
+      - name: grype SBOM scan
+        id: grype
+        uses: anchore/scan-action@3343887d815d7b07465f6fdcd395bd66508d486a # v3
+        with:
+          sbom: ${{ needs.build.outputs.evidence }}/sbom/source.cdx.json
+          fail-build: true
+          severity-cutoff: high
+          output-format: json
+      - name: collect grype report
+        env:
+          EVIDENCE: ${{ needs.build.outputs.evidence }}
+        run: |
+          set -euo pipefail
+          cp "${{ steps.grype.outputs.json }}" "$EVIDENCE/vuln/grype.json"
+      - name: upload vulnerability evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-vuln
+          path: ${{ needs.build.outputs.evidence }}
+          if-no-files-found: error
+
+  gate:
+    needs: [build, sbom, sign, provenance, vuln]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: setup go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: download build evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-build
+          path: .
+      - name: download SBOM evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-sbom
+          path: .
+      - name: download signature evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-sign
+          path: .
+      - name: download vulnerability evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-vuln
+          path: .
+      - name: download provenance
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: provenance.intoto.jsonl
+          path: ${{ needs.build.outputs.evidence }}
+      - name: require Windows signing evidence
+        if: github.event_name == 'push' || github.event.inputs.windows_run_id == ''
+        run: |
+          echo "::error::windows_run_id is required: G4 needs MSI + driver signing evidence"
+          exit 1
+      - name: download Windows signing evidence
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.windows_run_id != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-evidence
+          path: ${{ needs.build.outputs.evidence }}
+          run-id: ${{ github.event.inputs.windows_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: G4 structural gate
+        env:
+          EVIDENCE: ${{ needs.build.outputs.evidence }}
+        run: |
+          set -euo pipefail
+          go run ./cmd/serverfw release-check -dir "$EVIDENCE"
+      - name: upload final G4 evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-g4-evidence
+          path: ${{ needs.build.outputs.evidence }}
+          if-no-files-found: error
+
+  publish:
+    needs: [build, gate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: download final evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-g4-evidence
+          path: .
+      - name: publish immutable release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          EVIDENCE: ${{ needs.build.outputs.evidence }}
+        run: |
+          set -euo pipefail
+          gh release create "$VERSION" --verify-tag \
+            --title "CrossGuard $VERSION" --notes-file CHANGELOG.md \
+            "$EVIDENCE"/dist/* \
+            "$EVIDENCE"/sbom/* "$EVIDENCE"/sig/* "$EVIDENCE"/sig/attest/* \
+            "$EVIDENCE"/provenance.intoto.jsonl "$EVIDENCE"/provenance-windows.intoto.jsonl \
+            "$EVIDENCE"/driver/build.log "$EVIDENCE"/driver/infverif.txt \
+            "$EVIDENCE"/driver/sign/* "$EVIDENCE"/msi/*

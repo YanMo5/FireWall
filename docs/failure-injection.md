@@ -32,7 +32,7 @@
 | 管理面不可达 | 维持最后已确认策略，重连拒绝降级 | `version` 单调 + `expectedVersion` 校验 | G1、G2 同时失败 |
 | 规则集漂移 | 必须报 `ruleset drift detected` | `chain cgmeta` 指纹是唯一真相来源 | G2 失败（检测失效） |
 | 驱动蓝屏后重启 | 无残留 filter（`FWPM_SESSION_FLAG_DYNAMIC`） | 会话随驱动卸载关闭 | G2 失败（残留 filter 叠加策略） |
-| 整机崩溃／重启 | **fail-open（已知缺口）** | 无规则集持久化文件、timer 是 transient unit、Agent 不在 boot 时重建 | 记录为阻断缺口，不得作为 fail-closed 证据 |
+| 整机崩溃／重启 | **代码已补，真实重启证据待补** | `ConfirmApply` 持久化 `applied.nft` + SHA-256；`crossguard-restore.service` 在 network-pre 前校验并加载 | 未完成真实断电/重启演练前，仍不得作为 G2 pass 证据 |
 
 ## 2. 实验卡
 
@@ -41,14 +41,14 @@
 
 | 编号 | 故障 | 手段 | 指标 | 判据 | 证据 | 门禁映射 |
 | --- | --- | --- | --- | --- | --- | --- |
-| FI-01 | Linux Agent 进程崩溃（信号级） | 三个时机各注入一次：① 已确认后空闲期 `systemctl kill -s SIGKILL crossguard-agent`；② 阶段 2b 之后（candidate 已加载、timer 已武装）`kill -9 $(pidof crossguard-agent)`；③ `Probe` 进行中杀进程；变体 `kill -SEGV` | `nft list ruleset` 与 `nft list table inet cg` 前后快照（规则条数、`cgmeta` 指纹）、未放行与已放行端口探针结果、`systemctl is-active nft-rollback.timer`、`HealthCheck` 输出、journald 中是否出现 `flush ruleset` | 三个时机的规则集与指纹逐字节不变、规则数等于最后确认版本、未放行端口仍被拒；不得出现空规则集或 flush；武装期 timer 仍 active，重启 Agent 后 `HealthCheck` 报 `armed but no session is tracked` 且不覆盖 | `evidence/FI-01/<ts>/`（meta.json、before 与 after 的 ruleset、probe.log、timeline.log、verdict.json） | G2（②③ 同时映射 G1） |
-| FI-02 | Linux Agent 僵死（进程在但不推进） | ① 已确认后 `kill -STOP $(pidof crossguard-agent)`；② 阶段 2b 窗口内 STOP，让"timer 已武装 + 进程僵死"并存；③ cgroup v2 freezer `cgroup.freeze=1`；恢复用 `SIGCONT` | `systemctl show crossguard-agent -p WatchdogUSec`（当前 unit 未配置 watchdog）、`systemctl list-timers nft-rollback.timer`、到点前后指纹、管理面 probe 超时值、SIGCONT 后是否重复 apply | 预设：僵死不得阻止回滚 —— 2b 场景到点后指纹必须回到 apply 前、443 恢复可达；SIGCONT 后 Agent 不得二次 apply 或覆盖已回滚的规则集；空闲期僵死不改变规则集。无 systemd watchdog 时僵死进程不会被自动重启，唯一兜底是 timer，必须显式记录 | `evidence/FI-02/<ts>/`（`systemctl show` 原文、timer 状态、SIGCONT 前后 ruleset） | G1、G2 |
+| FI-01 | Linux Agent 进程崩溃（信号级） | 三个时机各注入一次：① 已确认后空闲期 `systemctl kill -s SIGKILL serverfw`；② 阶段 2b 之后（candidate 已加载、timer 已武装）`kill -9 $(pidof serverfw)`；③ `Probe` 进行中杀进程；变体 `kill -SEGV` | `nft list ruleset` 与 `nft list table inet cg` 前后快照（规则条数、`cgmeta` 指纹）、未放行与已放行端口探针结果、`systemctl is-active nft-rollback.timer`、`HealthCheck` 输出、journald 中是否出现 `flush ruleset` | 三个时机的规则集与指纹逐字节不变、规则数等于最后确认版本、未放行端口仍被拒；不得出现空规则集或 flush；武装期 timer 仍 active，重启 Agent 后 `HealthCheck` 报 `armed but no session is tracked` 且不覆盖 | `evidence/FI-01/<ts>/`（meta.json、before 与 after 的 ruleset、probe.log、timeline.log、verdict.json） | G2（②③ 同时映射 G1） |
+| FI-02 | Linux Agent 僵死（进程在但不推进） | ① 已确认后 `kill -STOP $(pidof serverfw)`；② 阶段 2b 窗口内 STOP，让"timer 已武装 + 进程僵死"并存；③ cgroup v2 freezer `cgroup.freeze=1`；恢复用 `SIGCONT` | `systemctl show serverfw -p WatchdogUSec`（当前 unit 未配置 watchdog）、`systemctl list-timers nft-rollback.timer`、到点前后指纹、管理面 probe 超时值、SIGCONT 后是否重复 apply | 预设：僵死不得阻止回滚 —— 2b 场景到点后指纹必须回到 apply 前、443 恢复可达；SIGCONT 后 Agent 不得二次 apply 或覆盖已回滚的规则集；空闲期僵死不改变规则集。无 systemd watchdog 时僵死进程不会被自动重启，唯一兜底是 timer，必须显式记录 | `evidence/FI-02/<ts>/`（`systemctl show` 原文、timer 状态、SIGCONT 前后 ruleset） | G1、G2 |
 | FI-03 | 定时回滚超时（候选策略切断管理通道） | 候选策略内加一条 deny 443/tcp 入向（位于 `table inet cg`，与 `rollback.nft` 同作用域），使外部探针必失败；备选：建 `table inet cgtest` 并由同一 harness 在观测后 `nft delete table inet cgtest` 清理。**禁止**用 `iptables -I INPUT` 模拟：`rollback.nft` 只做 `destroy table inet cg` 重建，不覆盖 `filter` 表，通道不会恢复 | `systemctl list-timers nft-rollback.timer`、`journalctl -u nft-rollback.service`、到点前后 live 指纹与规则数、443 连通性、审计中 `PrepareSafeApply`／`Probe`／`AbortApply` 的时间戳 | `Probe` 失败后**不得**出现 `systemctl stop nft-rollback.timer`；到点后 live 指纹必须回到 apply 前、443 恢复可达；`rollback.nft` 能一次 `nft -f` 加载成功（先用 `nft --check` 验）；全程无 `flush ruleset`；到点时刻误差 ≤ 10s | `evidence/FI-03/<ts>/`（timer 列表、journal、到点前后 ruleset、探针时间线、verdict.json） | G1、G2 |
 | FI-04 | 管理面断连／网络分区 | ① 停掉管理面进程；② hypervisor link down；③ `table inet cgtest` 丢弃管理网段；持续 ≥15 分钟，期间从第二个管理客户端重放一次 version 更旧的 apply | Agent 日志与审计（是否 stop timer／回滚）、`GetStats` 的 `policyName`／`version`／`lastReloadUtc`、live 指纹、重连后 apply 响应码、`GET /api/v1/agents/{id}` | 已确认策略全程生效（无 timer 武装、无回滚）；旧版本 apply 在重连后必须返回 409 且审计留痕，不得静默对齐；管理面 Store 为内存实现（重启丢策略与审计链），故"离线期审计缺失"可接受，但 Agent 侧日志必须完整 | `evidence/FI-04/<ts>/`（agent 日志、审计导出、重连前后 apply 响应、指纹） | G1、G2 |
 | FI-05 | nftables 规则集漂移 | ① `nft delete rule inet cg input handle <N>`；② `nft flush chain inet cg input`；③ 用**无** `cgmeta` 注释的旧产物覆盖整表 | `CheckDrift` 返回值、`GET /api/v1/agents/{id}/drift`、live 与期望指纹、审计 drift 事件、告警是否送达 | 三种注入都必须返回 `ruleset drift detected`，不得返回 OK；无 marker 的旧产物必须报 drift（升级窗口的期望行为）；漂移后不得自动"修复"掩盖（只能显式重新下发）；`/drift` 当前是拉取式，卡内必须记录"人工/外部巡检触发"这一限制 | `evidence/FI-05/<ts>/`（三种注入的 ruleset 快照、drift 响应体、审计事件） | G2 |
-| FI-06 | Windows 驱动蓝屏后重启残留 | `CG_FAULT_INJECT` 构建，在 `CommitTransaction` 之后、`ConfirmApply` 之前触发 `KeBugCheckEx`（或 NotMyFault）；变体：整机断电、`sc stop cgcallout` 后重启 | 重启前后 `netsh wfp show filters file=<xml>` 中 CrossGuard sublayer 与 filter 计数、`CG_IOCTL_GET_STATUS`、`sc query cgcallout`、ETW `cg.drain.*`、失败时 `!analyze -v` 与 `!wdfkd.wdflogdump cgcallout` | 依赖 `FWPM_SESSION_FLAG_DYNAMIC`（driver/wfp/cgdriver.c:367）：重启后 BFE 中 CrossGuard filter 数必须为 0、无 orphan pending；重新下发后 filter 数必须等于规则数（不多不少）；卸载路径无 `cg.drain.incomplete`；任何残留即 G2 失败 | `evidence/FI-06/<ts>/`（before 与 after-reboot 的 filters XML、dump、ETL、verdict.json） | G2 |
-| FI-07 | WFP ALE pending 被第三方终结 | `CG_FAULT_INJECT` 构建 + `CG_IOCTL_TEST_ABORT_FLOW` 主动拆 flow，模拟第三方 `flowDeleteFn`；`CgFaultCompleteDelayUs=200000` 造"判定已定、尚未完成"窗口；`CgFaultDeleteDelayUs=0` 复现持锁拆除；F3 场景循环 10k 次；Driver Verifier 开 Special Pool 与 Pool Tracking | `CG_STATUS_REPLY` 的 `Completed`／`Suppressed`／`Pending`／`Timeouts`／`OverflowDrops`／`AssociateFailures` 前后快照、ETW `cg.pend.*` 序列、`!analyze -v`、`!wdfkd.wdflogdump` | `Completed + Suppressed == 总 pend 数`；被抑制 flow 在 ETW 中**没有** `cg.pend.completed`；`FwpsCompleteOperation0` 只能从 `CgCompletePending` 单一出口调用（driver/wfp/cgpend.c:25）；Rundown 必须已初始化（cgpend.c:76）；10k 次循环无死锁、无 use-after-free、无 bugcheck；超时用例 `Timeouts +1` 且连接判 BLOCK（fail-closed） | `evidence/FI-07/<ts>/`（ETW 转 JSON、状态快照、dump、Driver Verifier 报告） | G2 |
-| FI-08 | 整机崩溃／重启后的策略持久化（13.3 未覆盖，本卡新增） | `sysctl -w kernel.sysrq=1` 后 `echo c > /proc/sysrq-trigger`，或硬断电；重启后**不做**任何手工下发，直接观测 | 重启后 `nft list ruleset`（是否为空）、`systemctl is-active nft-rollback.timer`、`systemctl status crossguard-agent`、`HealthCheck` 输出、未放行端口探针 | 预设为 **fail-open**：`nft -f` 未写入任何持久化文件、`systemd-run --on-active` 产生的是 transient unit（重启即消失）、Agent 启动不重建已确认策略，故重启后无过滤、无 timer。本卡**不得**作为 fail-closed 证据，必须记为发布阻断缺口（G2）；修复方向：boot 时加载最后确认规则集，或由宿主机 `nftables.service` 兜底 | `evidence/FI-08/<ts>/`（重启后空 ruleset、timer inactive、探针放行记录、verdict.json 标记 GAP） | G2（阻断） |
+| FI-06 | Windows 驱动蓝屏后重启残留 | `CG_FAULT_INJECT` 构建，在 `CommitTransaction` 之后、`ConfirmApply` 之前触发 `KeBugCheckEx`（或 NotMyFault）；变体：整机断电、`sc stop cgcallout` 后重启 | 重启前后 `netsh wfp show filters file=<xml>` 中 CrossGuard sublayer 与 filter 计数、`CG_IOCTL_GET_STATUS`、`sc query cgcallout`、ETW `cg.drain.*`、失败时 `!analyze -v` 与 `!wdfkd.wdflogdump cgcallout` | 依赖 `FWPM_SESSION_FLAG_DYNAMIC`（drivers/wfp/cgdriver.c:367）：重启后 BFE 中 CrossGuard filter 数必须为 0、无 orphan pending；重新下发后 filter 数必须等于规则数（不多不少）；卸载路径无 `cg.drain.incomplete`；任何残留即 G2 失败 | `evidence/FI-06/<ts>/`（before 与 after-reboot 的 filters XML、dump、ETL、verdict.json） | G2 |
+| FI-07 | WFP ALE pending 被第三方终结 | `CG_FAULT_INJECT` 构建 + `CG_IOCTL_TEST_ABORT_FLOW` 主动拆 flow，模拟第三方 `flowDeleteFn`；`CgFaultCompleteDelayUs=200000` 造"判定已定、尚未完成"窗口；`CgFaultDeleteDelayUs=0` 复现持锁拆除；F3 场景循环 10k 次；Driver Verifier 开 Special Pool 与 Pool Tracking | `CG_STATUS_REPLY` 的 `Completed`／`Suppressed`／`Pending`／`Timeouts`／`OverflowDrops`／`AssociateFailures` 前后快照、ETW `cg.pend.*` 序列、`!analyze -v`、`!wdfkd.wdflogdump` | `Completed + Suppressed == 总 pend 数`；被抑制 flow 在 ETW 中**没有** `cg.pend.completed`；`FwpsCompleteOperation0` 只能从 `CgCompletePending` 单一出口调用（drivers/wfp/cgpend.c:25）；Rundown 必须已初始化（cgpend.c:76）；10k 次循环无死锁、无 use-after-free、无 bugcheck；超时用例 `Timeouts +1` 且连接判 BLOCK（fail-closed） | `evidence/FI-07/<ts>/`（ETW 转 JSON、状态快照、dump、Driver Verifier 报告） | G2 |
+| FI-08 | 整机崩溃／重启后的策略持久化（13.3 未覆盖，本卡新增） | `sysctl -w kernel.sysrq=1` 后 `echo c > /proc/sysrq-trigger`，或硬断电；重启后**不做**任何手工下发，直接观测 | 重启后 `nft list ruleset`、`systemctl is-active crossguard-restore.service`、`systemctl status serverfw`、`HealthCheck` 输出、未放行端口探针 | **代码修复**：`ConfirmApply` 在 disarm 后持久化 `applied.nft` + `.sha256`；restore unit 在 `network-pre.target` 前校验 checksum、`nft --check` 后加载；缺文件/校验失败加载 fail-closed 应急表。**仍不得**在真实重启演练前标 G2 pass；需补 `evidence/FI-08/<ts>/`（重启前 ruleset、重启后 ruleset、restore journal、未放行端口探针、verdict.json） | `evidence/FI-08/<ts>/`（重启前后 ruleset、restore journal、未放行端口探针、verdict.json） | G2（证据未闭环） |
 
 ## 3. 与 AI_CONTEXT 13.3 六项清单的覆盖
 
@@ -61,7 +61,7 @@
 | 5) 规则集 drift | 是否检测到指纹不匹配并告警 | FI-05 | **部分闭环**：`TestCheckDriftReadsTheKernelPersistedMarker`、`TestFingerprintMarkerIsPersistedAsRuleComment` 证明检测；周期巡检无调度器（拉取式），"自动告警"未闭环 |
 | 6) ALE pending 被第三方终结 | `FwpsCompleteOperation0` 是否被正确阻止、无悬空指针 | FI-07 | **未闭环**：内核侧 F1-F7 需 `CG_FAULT_INJECT` 构建 + 目标机 |
 | 13.3 未覆盖（本卡新增） | 进程僵死（非崩溃）时是否仍能回滚 | FI-02 | **未闭环**：仓库无 systemd watchdog 配置，僵死唯一兜底是 timer，需实测 |
-| 13.3 未覆盖（本卡新增） | 整机崩溃/重启后规则集与 timer 是否仍在 | FI-08 | **未闭环且预设为 fail-open**：无持久化文件、timer 为 transient unit、Agent 不在 boot 时重建 → 发布阻断缺口 |
+| 13.3 未覆盖（本卡新增） | 整机崩溃/重启后规则集与 timer 是否仍在 | FI-08 | **代码已修，证据未闭环**：applied.nft/checksum + crossguard-restore.service 已接入；真实重启/断电演练未跑，仍不能标 G2 pass |
 
 ## 4. 与 G2 的逐项对应
 
@@ -89,7 +89,7 @@ fail-closed/fail-open 策略，且有自动化测试证明*（`AI_CONTEXT.md` 13
 | 卡 | 自动回退是否应触发 | 人工恢复步骤 | 何时判定为事故 |
 | --- | --- | --- | --- |
 | FI-01 | 武装期应触发（timer 到点） | 若规则集为空：先 `systemctl stop nft-rollback.timer` 防二次触发，再 `nft -f /var/lib/crossguard/rollback.nft`（作用域恢复，步骤 2b 已用 `nft --check` 证可加载）；`snapshot.ruleset.nft` 只是审计副本，**不可**用 `nft -f` 重放；禁止 `flush ruleset` 或留空规则集收场 | 观测到空规则集或放行变宽 |
-| FI-02 | 武装期应触发；空闲期无回退需求 | 先 `SIGCONT` 观察是否自愈；不自愈则 `systemctl restart crossguard-agent` 并由管理面重新下发最后确认版本；记录 `systemctl show -p WatchdogUSec` 说明为何未被自动重启 | SIGCONT 后重复 apply 或覆盖已回滚规则集 |
+| FI-02 | 武装期应触发；空闲期无回退需求 | 先 `SIGCONT` 观察是否自愈；不自愈则 `systemctl restart serverfw` 并由管理面重新下发最后确认版本；记录 `systemctl show -p WatchdogUSec` 说明为何未被自动重启 | SIGCONT 后重复 apply 或覆盖已回滚规则集 |
 | FI-03 | **必须**触发（`nft-rollback.timer` 到点） | 到点未恢复时：带外控制台登录 → `systemctl list-timers` 查计时 → 手动 `nft -f rollback.nft` → 仍失败则从管理面重发最后确认版本；事故判定为 G1 失败 | `Probe` 后 timer 被 stop，或到点未回滚 |
 | FI-04 | 不触发（已确认策略不应被回滚） | 管理面恢复后先比对 `version`，用 409 证据定位越权客户端；若发生降级覆盖，立即 `Rollback` 到上一版本并冻结 apply 权限 | 旧版本覆盖成功或审计无声 |
 | FI-05 | 不触发（漂移不自动改写） | 保全 `nft list ruleset` 与 `cgmeta` 指纹 → 判定人为/攻击/旧产物 → 由管理面显式重发；攻击场景按安全事件流程处理 | 漂移被静默修复或未告警 |
@@ -157,7 +157,7 @@ nc -z -w2 10.0.0.5 443; echo "exit=$?"
 # 规则集与指纹
 nft list table inet cg > after/ruleset.txt; nft --check -f /var/lib/crossguard/rollback.nft
 # 计时与单元状态
-systemctl list-timers nft-rollback.timer --all; systemctl show crossguard-agent -p WatchdogUSec
+systemctl list-timers nft-rollback.timer --all; systemctl show serverfw -p WatchdogUSec
 ```
 
 ```powershell

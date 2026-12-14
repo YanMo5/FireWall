@@ -55,6 +55,10 @@ func TestLoadRejectsMalformedFixtures(t *testing.T) {
 		!strings.Contains(err.Error(), "case without id") {
 		t.Fatalf("case without id: err=%v", err)
 	}
+	if _, err := Load(write("blankid.json", `{"cases":[{"id":"   "}]}`)); err == nil ||
+		!strings.Contains(err.Error(), "case without id") {
+		t.Fatalf("whitespace-only id: err=%v", err)
+	}
 	if _, err := Load(write("dupe.json", `{"cases":[{"id":"a"},{"id":"a"}]}`)); err == nil ||
 		!strings.Contains(err.Error(), `duplicate case id "a"`) {
 		t.Fatalf("duplicate id: err=%v", err)

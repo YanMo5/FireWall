@@ -3,9 +3,9 @@ package semantic_test
 import (
 	"testing"
 
+	"github.com/crossguard/crossguard/internal/backends/nftables"
+	"github.com/crossguard/crossguard/internal/backends/wfp"
 	"github.com/crossguard/crossguard/internal/compiler"
-	"github.com/crossguard/crossguard/internal/engines/nftmodel"
-	"github.com/crossguard/crossguard/internal/engines/wfpmodel"
 	"github.com/crossguard/crossguard/internal/platform"
 	"github.com/crossguard/crossguard/internal/semantic"
 )
@@ -26,7 +26,7 @@ func loadFixtureBench(b *testing.B) semantic.Fixture {
 }
 
 // BenchmarkCompileBothTargets measures one policy compiled for both targets,
-// which is the unit of work behind `crossguard validate`/`preflight`.
+// which is the unit of work behind `serverfw validate`/`preflight`.
 func BenchmarkCompileBothTargets(b *testing.B) {
 	fx := loadFixtureBench(b)
 	p := fx.Cases[0].Policy
@@ -47,7 +47,7 @@ func BenchmarkContractCompare(b *testing.B) {
 	fx := loadFixtureBench(b)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rep, err := fx.Compare(compiler.Compile, nftmodel.Evaluator{}, wfpmodel.Evaluator{})
+		rep, err := fx.Compare(compiler.Compile, nftables.Evaluator{}, wfp.Evaluator{})
 		if err != nil {
 			b.Fatalf("compare: %v", err)
 		}
@@ -63,7 +63,7 @@ func BenchmarkMatrix(b *testing.B) {
 	fx := loadFixtureBench(b)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rep, err := fx.Matrix(compiler.Compile, nftmodel.Evaluator{}, wfpmodel.Evaluator{})
+		rep, err := fx.Matrix(compiler.Compile, nftables.Evaluator{}, wfp.Evaluator{})
 		if err != nil {
 			b.Fatalf("matrix: %v", err)
 		}

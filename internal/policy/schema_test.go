@@ -17,6 +17,7 @@ const (
 	exampleJSON     = "../../examples/edge-web.json"
 	exampleYAML     = "../../examples/edge-web.yaml"
 	exampleBaseline = "../../examples/linux-baseline.json"
+	exampleServer   = "../../examples/server-web.json"
 )
 
 func readJSONFile(t *testing.T, path string) map[string]any {
@@ -152,6 +153,31 @@ func TestSchemaMatchesTheGoModel(t *testing.T) {
 	}
 }
 
+// TestSchemaDeclaresTheServerCatalog keeps the published schema in step with the
+// server-firewall model: a catalog or management entry the engine accepts must be
+// expressible in an editor, and both definitions stay closed so a typo is an
+// error rather than a silently ignored exposure statement.
+func TestSchemaDeclaresTheServerCatalog(t *testing.T) {
+	schema := readJSONFile(t, schemaPath)
+	for _, def := range []string{"service", "managementEndpoint"} {
+		if got := at(t, schema, "$defs", def, "additionalProperties"); got != false {
+			t.Fatalf("$defs.%s must be closed (additionalProperties: false)", def)
+		}
+	}
+	if got := enumAt(t, schema, "$defs", "service", "properties", "protocol", "enum"); !sameStrings(got, wantSet("tcp", "udp")) {
+		t.Fatalf("service protocol enum = %v", got)
+	}
+	if got := enumAt(t, schema, "$defs", "managementEndpoint", "properties", "protocol", "enum"); !sameStrings(got, wantSet("tcp", "udp")) {
+		t.Fatalf("management protocol enum = %v", got)
+	}
+	// A catalog-only document must be expressible: the schema cannot both allow
+	// it at L1 (Go) and require non-empty spec.rules.
+	anyOf, ok := at(t, schema, "$defs", "spec", "anyOf").([]any)
+	if !ok || len(anyOf) != 2 {
+		t.Fatalf("spec.anyOf must offer rules-or-services, got %v", at(t, schema, "$defs", "spec", "anyOf"))
+	}
+}
+
 // TestSchemaPortPatternCoversRanges proves the port pattern accepts a legal
 // range and rejects out-of-range or malformed values. It compiles the pattern
 // that is actually shipped, not a copy.
@@ -211,7 +237,7 @@ func TestSchemaIsShapeOnlyAndCodeOwnsRangeSemantics(t *testing.T) {
 // TestExamplePoliciesAreValid keeps the shipped examples honest. An example that
 // does not validate is worse than no example at all.
 func TestExamplePoliciesAreValid(t *testing.T) {
-	for _, path := range []string{exampleJSON, exampleBaseline} {
+	for _, path := range []string{exampleJSON, exampleBaseline, exampleServer} {
 		p := loadExample(t, path)
 		if vs := p.Validate(); len(vs) != 0 {
 			t.Fatalf("%s: example must validate, got %v", path, vs)

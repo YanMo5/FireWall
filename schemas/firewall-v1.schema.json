@@ -33,19 +33,79 @@
     },
     "spec": {
       "type": "object",
-      "required": ["defaultAction", "rules"],
+      "required": ["defaultAction"],
       "additionalProperties": false,
+      "description": "A server policy states its exposure as a service catalog and/or as rules; at least one of them must be present. Rules are the general form; services are the server-facing shorthand that expands into inbound allow rules.",
       "properties": {
         "defaultAction": {
           "enum": ["allow", "deny"],
           "description": "Must be declared explicitly: a security device may not invent a default. deny is the only recommended value; the platform does not silently apply it."
         },
-        "rules": {
+        "services": {
           "type": "array",
           "minItems": 1,
-          "description": "An empty list would mean 'default action only', which is a policy the review process cannot reason about.",
+          "description": "Server service catalog (ADR-0006 S2). Each entry expands into one inbound allow rule per allowFrom source, with id svc-<name>[-<n>].",
+          "items": { "$ref": "#/$defs/service" }
+        },
+        "management": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Declared in-band management channels (ADR-0006 S1). A policy whose own rules would cut one of them is refused at L2 (semantics.management_lockout).",
+          "items": { "$ref": "#/$defs/managementEndpoint" }
+        },
+        "rules": {
+          "type": "array",
+          "description": "An empty rule list is only acceptable when the service catalog supplies the exposure; otherwise the policy reviews as 'default action only'.",
           "items": { "$ref": "#/$defs/rule" }
         }
+      },
+      "anyOf": [
+        { "required": ["rules"], "properties": { "rules": { "minItems": 1 } } },
+        { "required": ["services"], "properties": { "services": { "minItems": 1 } } }
+      ]
+    },
+    "service": {
+      "type": "object",
+      "required": ["name", "priority", "protocol", "port", "allowFrom"],
+      "additionalProperties": false,
+      "description": "One exposed service: what it is called, where it listens, and who may reach it. The catalog is not documentation; expansion produces ordinary rules that pass L2 and L3.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "description": "Lower-case identity; it becomes the generated rule id prefix, so it is also a namespace."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Same ordering rule as spec.rules[].priority."
+        },
+        "protocol": {
+          "enum": ["tcp", "udp"],
+          "description": "A service without a port protocol is a broad allow and belongs in spec.rules."
+        },
+        "port": { "$ref": "#/$defs/port" },
+        "allowFrom": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Explicitly required; write 'any' to expose the service publicly.",
+          "items": { "$ref": "#/$defs/address" }
+        },
+        "log": { "type": "boolean" }
+      }
+    },
+    "managementEndpoint": {
+      "type": "object",
+      "required": ["protocol", "port"],
+      "additionalProperties": false,
+      "description": "An in-band channel an operator uses to fix the host. Declaring it turns 'do not lock yourself out' into a compile-time gate.",
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
+        "protocol": { "enum": ["tcp", "udp"] },
+        "port": { "$ref": "#/$defs/port" },
+        "source": { "$ref": "#/$defs/address" },
+        "destination": { "$ref": "#/$defs/address" }
       }
     },
     "rule": {

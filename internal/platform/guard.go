@@ -70,7 +70,7 @@ var (
 // StatusOf maps a refusal to the management API status code from
 // AI_CONTEXT.md 8.3. Unknown errors map to 500.
 //
-// Agent refusals that carry a stable code (linuxagent.RefusalCode) are safety
+// Agent refusals that carry a stable code (linux.RefusalCode) are safety
 // preconditions — a timer that never armed, a confirm before the probe, a stale
 // session — so they map to 423 as well, even though this package cannot import
 // the agent to name the sentinel.

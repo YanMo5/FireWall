@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crossguard/crossguard/internal/backends/nftables"
+	"github.com/crossguard/crossguard/internal/backends/wfp"
 	"github.com/crossguard/crossguard/internal/compiler"
-	"github.com/crossguard/crossguard/internal/engines/nftmodel"
-	"github.com/crossguard/crossguard/internal/engines/wfpmodel"
 	"github.com/crossguard/crossguard/internal/platform"
 	"github.com/crossguard/crossguard/internal/policy"
 	"github.com/crossguard/crossguard/internal/semantic"
@@ -23,7 +23,7 @@ func TestSemanticContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fixture: %v", err)
 	}
-	rep, err := f.Compare(compiler.Compile, nftmodel.Evaluator{}, wfpmodel.Evaluator{})
+	rep, err := f.Compare(compiler.Compile, nftables.Evaluator{}, wfp.Evaluator{})
 	if err != nil {
 		t.Fatalf("compare: %v", err)
 	}

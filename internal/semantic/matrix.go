@@ -129,7 +129,9 @@ func GenerateMatrix(p policy.Policy) []MatrixPoint {
 		}
 	}
 
-	for _, r := range p.Spec.Rules {
+	// Sample the expanded rules: a catalog service is enforced as a rule, so the
+	// L3 preflight has to exercise its boundaries too.
+	for _, r := range p.Expanded().Spec.Rules {
 		m, err := r.Match()
 		if err != nil {
 			// Invalid rules never reach L3; the compiler already refused them.

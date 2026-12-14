@@ -110,17 +110,12 @@ func l2Violations(rules []Rule, matches []Match, valid []bool) Violations {
 // ValidName reports whether the policy name is well formed.
 func (m Metadata) ValidName() bool { return nameRE.MatchString(m.Name) }
 
-// SortedRules returns rule indices ordered by (priority, declaration order).
-// Both compilers must use it so that ordering semantics cannot drift.
+// SortedRules returns indices into p.Expanded().Spec.Rules, ordered by
+// (priority, declaration order). Both compilers must use it so that ordering
+// semantics cannot drift, and both must read the expanded rule list: a catalog
+// entry takes part in the order exactly like a hand-written rule.
 func SortedRules(p Policy) []int {
-	order := make([]int, len(p.Spec.Rules))
-	for i := range order {
-		order[i] = i
-	}
-	sort.SliceStable(order, func(x, y int) bool {
-		return p.Spec.Rules[order[x]].Priority < p.Spec.Rules[order[y]].Priority
-	})
-	return order
+	return sortedIndices(p.Expanded().Spec.Rules)
 }
 
 // HasProcessRules reports whether any rule selects on the process dimension.

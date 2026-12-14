@@ -202,3 +202,48 @@ func TestCompiledPolicyCarriesProvenance(t *testing.T) {
 		t.Fatal("connection tracking is part of the contract on both targets")
 	}
 }
+
+// TestCompileExpandsAndCarriesTheServiceCatalog: the catalog is enforced by the
+// generated rules, and the artefact also keeps a human-readable copy. Both must
+// survive compilation because the console and the exposure API read the latter.
+func TestCompileExpandsAndCarriesTheServiceCatalog(t *testing.T) {
+	p := samplePolicy()
+	p.Spec.Rules = nil
+	p.Spec.Services = []policy.Service{
+		{Name: "ssh", Priority: 100, Protocol: policy.ProtoTCP, Port: "22",
+			AllowFrom: []string{"10.0.0.0/8", "192.0.2.0/24"}, Log: true},
+		{Name: "https", Priority: 110, Protocol: policy.ProtoTCP, Port: "443-444",
+			AllowFrom: []string{"any"}},
+	}
+
+	linux, err := Compile(platform.TargetLinux, p)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if len(linux.Rules) != 3 {
+		t.Fatalf("rules = %d, want 2 sources + 1 https rule", len(linux.Rules))
+	}
+	if linux.Rules[0].ID != "svc-ssh-1" || linux.Rules[0].Source != "10.0.0.0/8" || !linux.Rules[0].Log {
+		t.Fatalf("first expanded rule = %+v", linux.Rules[0])
+	}
+	if linux.Rules[1].ID != "svc-ssh-2" {
+		t.Fatalf("second expanded rule = %+v", linux.Rules[1])
+	}
+	if len(linux.Services) != 2 {
+		t.Fatalf("artefact services = %+v", linux.Services)
+	}
+	if linux.Services[1].PortMin != 443 || linux.Services[1].PortMax != 444 || linux.Services[1].Sources[0] != "any" {
+		t.Fatalf("https artefact = %+v", linux.Services[1])
+	}
+
+	windows, err := Compile(platform.TargetWindows, p)
+	if err != nil {
+		t.Fatalf("windows compile: %v", err)
+	}
+	if linux.SemanticFingerprint != windows.SemanticFingerprint {
+		t.Fatal("the catalog must not introduce a target-specific fingerprint")
+	}
+	if windows.Rules[0].Weight == 0 {
+		t.Fatal("windows rules need weights")
+	}
+}

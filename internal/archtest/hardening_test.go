@@ -20,6 +20,12 @@ func TestEveryDataPlaneChecksTheTicketFirst(t *testing.T) {
 		if !strings.HasSuffix(src.path, ".go") || src.test {
 			continue
 		}
+		// The RPC proxy is a transport forwarder. It does not own a local data
+		// plane; the agent-side NftPlane still performs the ticket gate. The
+		// dedicated arch rule documents this exemption.
+		if strings.Contains(filepath.ToSlash(src.path), "internal/agent/rpc/") {
+			continue
+		}
 		for _, decl := range src.file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Name.Name != "ApplyPolicy" || fn.Recv == nil || fn.Body == nil {
@@ -65,7 +71,7 @@ func TestEveryDataPlaneChecksTheTicketFirst(t *testing.T) {
 // unit is the difference between "runs as root with full capabilities" and a
 // service that can only touch nftables.
 func TestSystemdUnitIsLockedDown(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(moduleRoot, "packaging", "crossguard.service"))
+	raw, err := os.ReadFile(filepath.Join(moduleRoot, "packaging", "serverfw.service"))
 	if err != nil {
 		t.Fatalf("read unit: %v", err)
 	}
@@ -87,9 +93,30 @@ func TestSystemdUnitIsLockedDown(t *testing.T) {
 			t.Errorf("unit is missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"CapabilityBoundingSet=CAP_SYS_ADMIN", "User=root", "ProtectSystem=no"} {
+	// A hardened unit that cannot start is not hardened, it is broken: the
+	// installer would hit Restart=on-failure forever and the console would never
+	// come up. These are the bootstrap inputs serve requires (see F-02 in
+	// docs/audit-2026-12-02.md).
+	for _, want := range []string{
+		"EnvironmentFile=-/etc/crossguard/bootstrap.env",
+		"-admin-user admin",
+		"-data-dir /var/lib/crossguard",
+		"-tls-cert /etc/crossguard/tls/cert.pem",
+		"-tls-key /etc/crossguard/tls/key.pem",
+		"-probe-url ",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("unit is missing the startup input %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"CapabilityBoundingSet=CAP_SYS_ADMIN", "User=root", "ProtectSystem=no",
+		// The bootstrap secret belongs in the 0600 EnvironmentFile, never on
+		// the command line where every local user can read /proc/<pid>/cmdline.
+		"-admin-password",
+	} {
 		if strings.Contains(unit, forbidden) {
-			t.Errorf("unit carries a privilege escalation: %q", forbidden)
+			t.Errorf("unit carries a privilege escalation or secret exposure: %q", forbidden)
 		}
 	}
 }

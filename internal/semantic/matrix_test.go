@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crossguard/crossguard/internal/backends/nftables"
+	"github.com/crossguard/crossguard/internal/backends/wfp"
 	"github.com/crossguard/crossguard/internal/compiler"
-	"github.com/crossguard/crossguard/internal/engines/nftmodel"
-	"github.com/crossguard/crossguard/internal/engines/wfpmodel"
 	"github.com/crossguard/crossguard/internal/platform"
 	"github.com/crossguard/crossguard/internal/semantic"
 )
@@ -20,7 +20,7 @@ func TestMatrixHasNoUnexplainedDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fixture: %v", err)
 	}
-	rep, err := f.Matrix(compiler.Compile, nftmodel.Evaluator{}, wfpmodel.Evaluator{})
+	rep, err := f.Matrix(compiler.Compile, nftables.Evaluator{}, wfp.Evaluator{})
 	if err != nil {
 		t.Fatalf("matrix: %v", err)
 	}
@@ -78,11 +78,11 @@ func TestMatrixIsDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fixture: %v", err)
 	}
-	first, err := f.Matrix(compiler.Compile, nftmodel.Evaluator{}, wfpmodel.Evaluator{})
+	first, err := f.Matrix(compiler.Compile, nftables.Evaluator{}, wfp.Evaluator{})
 	if err != nil {
 		t.Fatalf("matrix: %v", err)
 	}
-	second, err := f.Matrix(compiler.Compile, nftmodel.Evaluator{}, wfpmodel.Evaluator{})
+	second, err := f.Matrix(compiler.Compile, nftables.Evaluator{}, wfp.Evaluator{})
 	if err != nil {
 		t.Fatalf("matrix: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestMatrixCatchesAPlatformDrift(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fixture: %v", err)
 	}
-	rep, err := f.Matrix(compiler.Compile, nftmodel.Evaluator{}, driftingEvaluator{base: wfpmodel.Evaluator{}})
+	rep, err := f.Matrix(compiler.Compile, nftables.Evaluator{}, driftingEvaluator{base: wfp.Evaluator{}})
 	if err != nil {
 		t.Fatalf("matrix: %v", err)
 	}

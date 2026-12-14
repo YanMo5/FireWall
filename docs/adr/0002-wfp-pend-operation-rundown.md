@@ -3,7 +3,7 @@
 - 状态：已采纳（阶段 0）
 - 日期：2026-11-19
 - 相关：`AI_CONTEXT.md` 11.1/11.2、`docs/wfp-driver.md` 第 3 节、
-  `internal/windowsagent/plane.go` 包注释
+  `internal/agent/windows/plane.go` 包注释
 
 ## 背景
 
@@ -62,7 +62,7 @@ WFP 的公开文档明确：底层 TCP endpoint 被第三方强制拆除（RST�
 
 ## 证据
 
-- 代码：`driver/wfp/cgpend.c`（状态机与双门）、`driver/wfp/cgcallout.h` 顶部注释
+- 代码：`drivers/wfp/cgpend.c`（状态机与双门）、`drivers/wfp/cgcallout.h` 顶部注释
   （P0-1/P0-2 与已核对的 WFP API 事实）。
 - 测试：`docs/wfp-driver.md` 第 8 节 F1-F3 用例，断言
   `Completed + Suppressed == 总 pend 数`、ETW 中不存在被抑制 flow 的

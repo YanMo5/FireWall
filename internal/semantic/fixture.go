@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/crossguard/crossguard/internal/platform"
 	"github.com/crossguard/crossguard/internal/policy"
@@ -118,7 +119,10 @@ func (f Fixture) validate() error {
 	}
 	seen := map[string]bool{}
 	for _, c := range f.Cases {
-		if c.ID == "" {
+		// Whitespace is not an identifier. Trim before the emptiness check so a
+		// fixture with "id":" " cannot pass Load and then fail Compare/Matrix,
+		// which is exactly the split the fuzz invariant forbids.
+		if strings.TrimSpace(c.ID) == "" {
 			return errors.New("case without id")
 		}
 		if seen[c.ID] {

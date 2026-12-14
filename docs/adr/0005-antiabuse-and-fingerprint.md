@@ -1,7 +1,7 @@
 # ADR 0005：抗滥用基线是否进入语义指纹
 
 - 状态：已决定（2026-11-19）
-- 相关：internal/linuxagent/render.go、internal/semantic/semantic.go
+- 相关：internal/agent/linux/render.go、internal/semantic/semantic.go
 
 ## 背景
 

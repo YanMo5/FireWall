@@ -106,7 +106,19 @@ type Rule struct {
 // Spec is the body of a policy.
 type Spec struct {
 	DefaultAction Action `json:"defaultAction"`
-	Rules         []Rule `json:"rules"`
+
+	// Services is the server service catalog (ADR-0006 S2): port, protocol and
+	// allowed sources, expressed as a service instead of a five-tuple. Each
+	// entry is expanded into ordinary inbound allow rules by Expanded(), so the
+	// catalog cannot bypass validation, ordering or the L3 contract.
+	Services []Service `json:"services,omitempty"`
+
+	// Management declares the in-band channels this host is administered
+	// through. When present, a policy whose own rules would cut one of them is
+	// refused at compile time (ADR-0006 S1).
+	Management []ManagementEndpoint `json:"management,omitempty"`
+
+	Rules []Rule `json:"rules"`
 }
 
 // Policy is the root document of apiVersion firewall/v1.

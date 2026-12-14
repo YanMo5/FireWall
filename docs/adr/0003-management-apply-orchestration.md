@@ -3,7 +3,7 @@
 - 状态：已采纳（阶段 0）
 - 日期：2026-11-19
 - 相关：`AI_CONTEXT.md` 7（红线 1）、8.2、10.2；`docs/management-api.md` 第 5 节；
-  `internal/management/server.go` 包注释
+  `internal/api/server.go` 包注释
 
 ## 背景
 
@@ -27,7 +27,7 @@ API：只要 API 能拿到 `*linuxagent.NftPlane`，一句 `plane.ApplyPolicy(..
    `newEngineFactory` 用 `platform.NewEngine` 构造，因此 `Applier.Apply` 的实际实现
    就是 `Engine.Apply`。
 2. **静态检查兜底。** `internal/archtest` 有两道扫描：
-   `TestManagementPlaneNeverNamesAnAgent` 禁止 `internal/management`（非测试文件）
+   `TestManagementPlaneNeverNamesAnAgent` 禁止 `internal/api`（非测试文件）
    导入 `linuxagent`/`windowsagent`；`TestApplyPolicyIsCalledOnlyByTheEngine` 禁止
    `internal/platform`、`linuxagent`、`windowsagent` 之外的任何 `ApplyPolicy` 调用。
    这样即使有人“只是想省一层”，构建也会失败。
@@ -46,7 +46,7 @@ API：只要 API 能拿到 `*linuxagent.NftPlane`，一句 `plane.ApplyPolicy(..
 
 - 管理面无法成为“第二条下发路径”：能力上就不存在（接口里没有该方法），而不是
   “约定不要用”。
-- 下发链路可测试：`internal/management` 的测试用 `fakeApplier` 覆盖拒绝、舰队中途
+- 下发链路可测试：`internal/api` 的测试用 `fakeApplier` 覆盖拒绝、舰队中途
   拒绝、部分生效三条分支，无需真实内核；真实链路仍由 `platform` 的测试覆盖
   （票被篡改、探测超时、回滚未武装都必须拒绝）。
 - 代价：新增一种 Agent 时必须实现 `platform.DataPlane` 并在部署侧提供

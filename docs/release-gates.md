@@ -24,22 +24,24 @@
 
 | ID | 制品 | 构建来源 | 目标平台 | 当前状态 |
 | --- | --- | --- | --- | --- |
-| ART-01 | `crossguard_linux_amd64`（CLI + `serve`） | `go build ./cmd/crossguard` | linux/amd64 | 未产出（CI 只编译到 `/tmp`，未归档） |
-| ART-02 | `crossguard_linux_arm64` | 同上 | linux/arm64 | 未产出 |
-| ART-03 | `crossguard_windows_amd64.exe` | 同上 | windows/amd64 | 未产出 |
-| ART-04 | `CrossGuard-<ver>.msi`（Agent + CLI + 驱动安装） | WiX 构建 | windows/amd64 | 无打包工程，未产出 |
-| ART-05 | `cgcallout.sys` | `driver/wfp/cgcallout.vcxproj`（WDK） | windows/amd64 | 仓库无 `.sys`，CI 不构建驱动 |
+| ART-01 | `serverfw_linux_amd64`（CLI + `serve`） | `scripts/release/build.sh` | linux/amd64 | 脚本已具备，待 tag 运行 |
+| ART-02 | `serverfw_linux_arm64` | 同上 | linux/arm64 | 脚本已具备，待 tag 运行 |
+| ART-03 | `serverfw_windows_amd64.exe` | 同上 | windows/amd64 | 脚本已具备，待 tag 运行 |
+| ART-04 | `CrossGuard-<ver>.msi`（Agent + CLI + 驱动安装） | WiX 构建 | windows/amd64 | 无 MSI 工程，未产出 |
+| ART-05 | `cgcallout.sys` | `drivers/wfp/cgcallout.vcxproj`（WDK） | windows/amd64 | 仓库无 `.sys`，CI 不构建驱动 |
 | ART-06 | `cgcallout.cat` | `Inf2Cat` + Microsoft attestation | windows/amd64 | 无 catalog，无提交记录 |
-| ART-07 | `cgcallout.inf` | `driver/wfp/cgcallout.inf` | windows/amd64 | 存在但未过 `InfVerif` |
-| ART-08 | `crossguard-rollback-<prev>.tar.gz` | 前 N-1 版本全资产打包 | 全部 | 无回滚包机制 |
-| ART-09 | `sbom/`、`SHA256SUMS`、`*.sigstore.json`、`provenance.intoto.jsonl` | syft / cosign / SLSA 生成器 | —— | 全部缺失 |
+| ART-07 | `cgcallout.inf` | `drivers/wfp/cgcallout.inf` | windows/amd64 | 存在但未过 `InfVerif` |
+| ART-08 | `serverfw-rollback-<prev>.tar.gz` | `scripts/release/rollback.sh` | 全部 | 脚本已具备，待签名 run |
+| ART-09 | `sbom/`、`SHA256SUMS`、`*.sigstore.json`、`provenance.intoto.jsonl` | syft / cosign / SLSA 生成器 | —— | 流水线已接入，待 tag 运行 |
 
 **版本坐标（唯一合法形式）**：`tag vX.Y.Z` + `commit SHA` + `build-env.txt`（Go/WDK/MSVC 精确版本）。
 驱动版本号必须与 tag 对应：INF `DriverVer = <date>,<X.Y.Z.0>`，例如 `v1.0.0` ↔ `1.0.0.0`。
 
-> 体检事实：当前工作区**没有 `.git`**（`git status` → `not a git repository`），也没有任何 tag。
-> 因此 `-buildvcs` 无法写入 `vcs.revision`，provenance 的 `materials` 无从绑定 —— 这是 G4 的
-> 第一个硬阻断：**在真实仓库、真实 tag 之外构建出来的东西，不满足来源可追溯**。
+> 体检事实（2026-12-09 更新）：工作区已有 `.git`，但**没有 tag、没有 remote**。
+> 因此当前仍不能在本机产出可复核的 tag+commit 坐标；release workflow 只在
+> `refs/tags/v*` 上运行，并要求 `git describe --tags --exact-match` 等于 `VERSION`。
+> **在真实 tag 之外构建出来的东西，不满足来源可追溯**；本地 `release-check` 会因此拒绝
+> 把 `meta.json` 当成 GitHub 证据。
 
 ## 2. 门禁检查表
 
@@ -50,8 +52,8 @@
 
 | ID | 门禁项 | 命令 / 工具 | 通过判据 | 证据归档位置 | G4 子项 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| RG-01 | 制品自证版本与提交 | `go build -trimpath -buildvcs=true -ldflags "-s -w -X main.version=v<ver> -X main.commit=<sha>" ./cmd/crossguard`，随后 `crossguard --version` 与 `go version -m` | `--version` 输出 `v<ver>+<sha>`；`go version -m` 含 `vcs.revision=<sha>`、`vcs.modified=false`、`-trimpath` | `evidence/release/v<ver>/<ts>/build/version.txt` | provenance | 未闭环 |
-| RG-02 | 构建时 SBOM（源码层） | `syft dir:. -o spdx-json=sbom/source.spdx.json -o cyclonedx-json=sbom/source.cdx.json --source-name crossguard --source-version v<ver>` | 两份文件均生成且 `packages` 非空；`go list -m all` 的每个模块都出现在 SBOM 中（零第三方时至少显式记录 Go 标准库版本与 OS 组件） | `evidence/release/v<ver>/<ts>/sbom/source.spdx.json` | SBOM | 未闭环 |
+| RG-01 | 制品自证版本与提交 | `go build -trimpath -buildvcs=true -ldflags "-s -w -X main.version=v<ver> -X main.commit=<sha>" ./cmd/serverfw`，随后 `serverfw --version` 与 `go version -m` | `--version` 输出 `v<ver>+<sha>`；`go version -m` 含 `vcs.revision=<sha>`、`vcs.modified=false`、`-trimpath` | `evidence/release/v<ver>/<ts>/build/version.txt` | provenance | 未闭环 |
+| RG-02 | 构建时 SBOM（源码层） | `syft dir:. -o spdx-json=sbom/source.spdx.json -o cyclonedx-json=sbom/source.cdx.json --source-name serverfw --source-version v<ver>` | 两份文件均生成且 `packages` 非空；`go list -m all` 的每个模块都出现在 SBOM 中（零第三方时至少显式记录 Go 标准库版本与 OS 组件） | `evidence/release/v<ver>/<ts>/sbom/source.spdx.json` | SBOM | 未闭环 |
 | RG-03 | 每制品 SBOM 并与制品绑定 | 逐个 `syft file:<artifact> -o spdx-json=sbom/<artifact>.spdx.json`，再 `cosign attest --yes --predicate sbom/<artifact>.spdx.json --type spdx <artifact>` | 每个制品都有 SBOM；`cosign verify-attestation --type spdx` 通过，且 attestation 的 `subject.digest.sha256` 与该制品实测 sha256 一致 | `evidence/release/v<ver>/<ts>/sbom/<artifact>.spdx.json` | SBOM | 未闭环 |
 | RG-04 | 制品签名（二进制与安装包） | `cosign sign-blob --yes --bundle dist/<artifact>.sigstore.json dist/<artifact>`（CI 内 keyless OIDC） | `cosign verify-blob --bundle <bundle> --certificate-identity-regexp '^https://github\.com/crossguard/crossguard/\.github/workflows/release\.yml@refs/tags/v.*$' --certificate-oidc-issuer https://token.actions.githubusercontent.com` 通过；禁止 `--insecure-ignore-tlog` | `evidence/release/v<ver>/<ts>/sig/<artifact>.sigstore.json` | cosign | 未闭环 |
 | RG-05 | 来源证明（SLSA v1） | `slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml`，`base64-subjects` 传全部 sha256 | `slsa-verifier verify-artifact --provenance provenance.intoto.jsonl --source-uri github.com/crossguard/crossguard --source-tag v<ver> --print-provenance` 通过；provenance 的 `materials` 含 tag 指向的 commit，`buildType` 指向本仓库 release workflow | `evidence/release/v<ver>/<ts>/provenance.intoto.jsonl` | provenance | 未闭环 |
@@ -62,7 +64,7 @@
 | RG-10 | 驱动签名链（Microsoft attestation / WHCP） | 打包 CAB（`.sys` 加 `.inf`）提交 Partner Center attestation；返回后 `signtool verify /kp /v /c cgcallout.cat`、`Get-AuthenticodeSignature cgcallout.sys`、`certutil -verify -urlfetch cgcallout.cat` | 签名主体为 `Microsoft Windows Hardware Compatibility Publisher`；`/kp` 内核模式策略校验通过；证书链在断网机器上也能验证到受信根；目标机 `bcdedit` 显示 `testsigning No` 时仍能加载 | `evidence/release/v<ver>/<ts>/driver/sign/` | 安装包/驱动签名 | 未闭环 |
 | RG-11 | 安装包 EV 签名与时间戳 | `signtool sign /fd sha256 /tr <RFC3161 URL> /td sha256 <Azure Trusted Signing 或 HSM 配置> CrossGuard-<ver>.msi`，随后 `signtool verify /pa /v` | MSI 与内嵌 `.sys`、`.cat` 均可验证；存在 RFC3161 时间戳（证书到期后仍有效）；证书链完整；私钥始终在 HSM 内 | `evidence/release/v<ver>/<ts>/msi/signtool.txt` | 安装包/驱动签名 | 未闭环 |
 | RG-12 | 制品仓库与校验和 | `sha256sum` 生成 `SHA256SUMS`；`gh release create v<ver> --verify-tag`，`gh release upload v<ver> <assets>`；发布后 `gh release download v<ver> --dir verify/` 加 `sha256sum -c SHA256SUMS` | Release 绑定不可变 tag、资产齐全（ART-01…ART-09）、下载回读后校验和与签名全部通过；**已上架版本禁止 `--clobber` 覆盖** | `evidence/release/v<ver>/<ts>/repo/release.json` | cosign | 未闭环 |
-| RG-13 | 变更日志与回滚包 | `CHANGELOG.md` 的 `## [v<ver>]` 段落；`crossguard-rollback-<prev>.tar.gz` 打包前版本全资产加 `ROLLBACK.md` 加 `verify.sh`/`verify.ps1` | 变更日志覆盖安全相关改动与已知限制；回滚包清单与 §5.1 一致，其自身 `SHA256SUMS` 与签名可验证 | `evidence/release/v<ver>/<ts>/changelog/` | 安装包/驱动签名 | 未闭环 |
+| RG-13 | 变更日志与回滚包 | `CHANGELOG.md` 的 `## [v<ver>]` 段落；`serverfw-rollback-<prev>.tar.gz` 打包前版本全资产加 `ROLLBACK.md` 加 `verify.sh`/`verify.ps1` | 变更日志覆盖安全相关改动与已知限制；回滚包清单与 §5.1 一致，其自身 `SHA256SUMS` 与签名可验证 | `evidence/release/v<ver>/<ts>/changelog/` | 安装包/驱动签名 | 未闭环 |
 | RG-14 | 门禁不可豁免（元门禁） | `rg -n 'continue-on-error' .github/workflows/`，另跑 `internal/archtest` 的 `TestNoSuppressedCIGates`（它同时拒绝 `set +e`） | 无任何软化门禁的写法；漏洞类豁免必须有 CISO 签署记录并写明到期版本；**签名、SBOM、provenance 连豁免流程都不开放** | `evidence/release/v<ver>/<ts>/meta/gate-bypass-scan.txt` | provenance | 未闭环 |
 
 ### 2.1 阻断阈值（漏洞扫描）
@@ -84,14 +86,14 @@
 | 每次提交 | P3–P4 | 同上 | `go test -race ./...`、`go test ./... -count=1` | 阻断合并 | 已接入 |
 | 每次提交 | P5–P6 | 同上 | 语义契约 + L3 矩阵抽样 + 覆盖率 ≥70%/包 | 阻断合并 | 已接入 |
 | 每次提交 | P7 | 同上 | 5 个 fuzz 目标各 20s（失败语料上传 artifact） | 阻断合并 | 已接入 |
-| 合并前 | R1 安全扫描 | `pull_request` 到 `main` | `govulncheck ./...`、`gitleaks detect`、`grype sbom:...`（对 CI 内构建产物） | 阻断合并（P0 阈值见 §2.1） | **未接入** |
-| 合并前 | R2 依赖一致性 | 同上 | `go mod tidy -diff` 必须无输出；`go mod verify`；断言 `go list -m all` 只有本模块，或 `go.sum` 同提交存在 | 阻断合并 | **未接入**（本机已手工验证通过） |
-| 发布 | R3 构建与归档 | tag `v*` | 交叉编译 + 驱动 WDK 构建，产物写 `dist/` 并生成 `build-env.txt` | 阻断发布 | **未接入** |
-| 发布 | R4 SBOM | tag | `syft` 生成源码与逐制品 SBOM（RG-02、RG-03） | 阻断发布 | **未接入** |
-| 发布 | R5 签名 | tag | `cosign sign-blob`（RG-04）+ 驱动 attestation（RG-10）+ MSI EV 签名（RG-11） | 阻断发布 | **未接入** |
-| 发布 | R6 来源证明 | tag | SLSA generic generator v1（RG-05），与 R3 的 sha256 绑定 | 阻断发布 | **未接入** |
-| 发布 | R7 变更日志与回滚包 | tag | `CHANGELOG.md` 段落 + 回滚包（RG-13、§5.1） | 阻断发布 | **未接入** |
-| 发布 | R8 制品仓库 | tag 校验后 | `gh release create --verify-tag` + 全资产上传 + 回读校验（RG-12） | 阻断发布 | **未接入** |
+| 合并前 | R1 安全扫描 | `pull_request` 到 `main` | `govulncheck ./...`、`gitleaks`、`grype`（对源码/SBOM） | 阻断合并（P0 阈值见 §2.1） | **已接入 CI** |
+| 合并前 | R2 依赖一致性 | 同上 | `go mod tidy -diff` 必须无输出；`go mod verify`；断言 `go list -m all` 只有本模块，或 `go.sum` 同提交存在 | 阻断合并 | **已接入 CI** |
+| 发布 | R3 构建与归档 | tag `v*` | `scripts/release/build.sh`：交叉编译 + `buildvcs` + `build-env.txt` + `meta.json` | 阻断发布 | **已接入 release.yml** |
+| 发布 | R4 SBOM | tag | `anchore/sbom-action` 生成源码与逐制品 SBOM（RG-02、RG-03） | 阻断发布 | **已接入 release.yml** |
+| 发布 | R5 签名 | tag | `sigstore/cosign-installer` + `scripts/release/sign.sh`（RG-04）；Windows MSI/驱动证据由独立签名 run 提供 | 阻断发布 | **Linux 签名已接入；Windows 待签名环境** |
+| 发布 | R6 来源证明 | tag | SLSA generic generator v2.1.0（RG-05），与 R3 的 sha256 绑定 | 阻断发布 | **已接入 release.yml** |
+| 发布 | R7 变更日志与回滚包 | tag | `CHANGELOG.md` 段落 + `scripts/release/rollback.sh`（RG-13、§5.1） | 阻断发布 | **已接入（脚本）** |
+| 发布 | R8 制品仓库 | tag 校验后 | `gh release create --verify-tag` + 全资产上传（RG-12） | 阻断发布 | **已接入 release.yml** |
 
 发布作业的硬性约束：
 
@@ -138,7 +140,7 @@ DRAFT(tag 已建，未构建)
 回滚包是"装回上一个已发布版本"的最小完备集合，缺少任何一项都视为不合格：
 
 ```
-crossguard-rollback-<prev>/
+serverfw-rollback-<prev>/
   MANIFEST.json          # prev 版本坐标：tag、commit、构建时间、build-env
   dist/                  # 前版本 ART-01…ART-07 原样（二进制、MSI、sys、cat、inf）
   sig/                   # 每个制品的 .sigstore.json 与 SHA256SUMS
@@ -170,22 +172,22 @@ signtool verify /kp /v /c cgcallout.cat cgcallout.sys
 
 ### 5.3 升级步骤（记录证据到 `evidence/release/upgrade/<ts>/`）
 
-1. 采基线：`crossguard --version`、`nft list ruleset`（Linux）或 `netsh wfp show filters`
-   导出（Windows）、`CG_IOCTL_GET_STATUS`、当前策略指纹、`crossguard preflight -f <导出策略>`。
-2. Linux：`systemctl stop crossguard-agent` → 换装新二进制 → `systemctl daemon-reload` →
-   `systemctl start crossguard-agent` → `HealthCheck` 无 `stale_timer`。
+1. 采基线：`serverfw --version`、`nft list ruleset`（Linux）或 `netsh wfp show filters`
+   导出（Windows）、`CG_IOCTL_GET_STATUS`、当前策略指纹、`serverfw preflight -f <导出策略>`。
+2. Linux：`systemctl stop serverfw` → 换装新二进制 → `systemctl daemon-reload` →
+   `systemctl start serverfw` → `HealthCheck` 无 `stale_timer`。
    Windows：`msiexec /i CrossGuard-<ver>.msi /qn /l*v upgrade.log` → `sc query CgCallout` →
    `netsh wfp show filters file=after.xml`。
 3. 采升级后基线，逐项对比：版本字符串、策略指纹、过滤器数量、`Completed + Suppressed` 计数。
-4. 跑一次 `crossguard preflight` 与一次 dry-run apply；生产环境按变更窗口执行真实 apply。
+4. 跑一次 `serverfw preflight` 与一次 dry-run apply；生产环境按变更窗口执行真实 apply。
 
 ### 5.4 回滚步骤
 
 1. 先确认回滚包校验通过（§5.2 全部四条）。
-2. 停止数据面写入：Linux `systemctl stop crossguard-agent`；Windows `sc stop CgCallout`。
+2. 停止数据面写入：Linux `systemctl stop serverfw`；Windows `sc stop CgCallout`。
 3. 安装回滚包：Windows 先 `msiexec /x {当前产品码} /qn` 再装 prev 版本（驱动版本号更旧时
    Windows 会拒绝直接覆盖，必须先卸载）；Linux 直接替换二进制并重启服务。
-4. 恢复策略：用回滚包内 `dist/` 的 CLI 执行 `crossguard apply --dry-run` 核对，再按 runbook
+4. 恢复策略：用回滚包内 `dist/` 的 CLI 执行 `serverfw apply --dry-run` 核对，再按 runbook
    重新确认策略；**不要**手工编辑 `rollback.nft`（见 §5.6）。
 5. 采回滚后基线并与升级前基线逐项比对；写下 `verdict.json`（每项 pass/fail + 原始计数）。
 
@@ -214,16 +216,18 @@ signtool verify /kp /v /c cgcallout.cat cgcallout.sys
 
 | G4 子项 | 覆盖门禁 | 判定证据 | 现状 | 结论 |
 | --- | --- | --- | --- | --- |
-| SBOM | RG-02、RG-03 | 源码 SBOM + 逐制品 SBOM + attestation 绑定 | 无 syft、无 SBOM 产物、CI 未生成 | **不成立** |
-| cosign | RG-04、RG-12 | `.sigstore.json` bundle + verify-blob + 仓库回读 | 无 cosign 调用、无密钥/OIDC 配置、无 Release | **不成立** |
-| provenance | RG-01、RG-05 | `slsa-verifier` 通过 + `vcs.revision` 与 tag 一致 | 无 SLSA 生成器；**工作区无 `.git`**；CLI 无 `--version` | **不成立（含代码缺口）** |
-| 安装包/驱动签名 | RG-09、RG-10、RG-11、RG-13 | `signtool /pa` + `/kp` + `certutil -urlfetch` + 时间戳 | 无 MSI 工程、无 WDK 构建、无 attestation 记录、无 EV/HSM 签名 | **不成立** |
-| 依赖锁定 | RG-06 | `go mod tidy -diff` 空、`go mod verify`、`go list -m all` | 零第三方依赖（已实测：`go list -m all` 仅本模块、`go mod verify` 通过、`go mod tidy -diff` 退出 0），但**未进 CI 断言**，且 workflow 未按 SHA 固定、本机 Go 1.27.4 与 CI 的 1.23 不一致 | **部分事实成立，门禁不成立** |
-| 漏洞扫描 | RG-07、RG-08 | govulncheck + grype/gitleaks 报告，无 P0 | 仓库内无任何扫描步骤 | **不成立** |
+| SBOM | RG-02、RG-03 | 源码 SBOM + 逐制品 SBOM + attestation 绑定 | `scripts/release/sbom.sh` 与 release workflow 已接入；尚无真实 tag 运行产物 | **工程就绪，证据未闭环** |
+| cosign | RG-04、RG-12 | `.sigstore.json` bundle + verify-blob + 仓库回读 | `scripts/release/sign.sh`（仅 GitHub OIDC keyless）与 release workflow 已接入；尚无真实签名 run | **工程就绪，证据未闭环** |
+| provenance | RG-01、RG-05 | `slsa-verifier` 通过 + `vcs.revision` 与 tag 一致 | `serverfw version/--version`、SLSA generator、release workflow 已接入；Git 仍无 tag/remote | **工程就绪，证据未闭环** |
+| 安装包/驱动签名 | RG-09、RG-10、RG-11、RG-13 | `signtool /pa` + `/kp` + `certutil -urlfetch` + 时间戳 | 仍缺 Windows WDK/WHCP/EV 签名环境；release workflow 要求独立 `windows-evidence` artifact | **不成立（外部签名环境阻断）** |
+| 依赖锁定 | RG-06 | `go mod tidy -diff` 空、`go mod verify`、`go list -m all` | CI `supply-chain` job 已断言；workflow `uses:` 已按 commit SHA 固定；仍为零第三方依赖 | **CI 已接入，待运行证据** |
+| 漏洞扫描 | RG-07、RG-08 | govulncheck + grype/gitleaks 报告，无 P0 | CI `supply-chain` job 与 release workflow 已接入 | **CI 已接入，待运行证据** |
 
-**G4 总结论：不成立，禁止发布。** 六个子项没有一项具备"可复核的归档证据"；唯一成立的是
-"零第三方依赖"这一事实，而它恰好说明 SBOM 必须显式记录标准库与 OS 组件，否则会给客户
-一个空 SBOM —— 空 SBOM 不是"没有依赖"，而是"没有证明"。
+**G4 总结论：不成立，禁止发布。** 工程侧已补齐版本坐标、构建/SBOM/签名/来源证明/
+依赖与漏洞扫描/证据检查器、CI 与 release workflow（见 §10），但六个子项仍没有一份来自
+真实 tag 发布运行的可复核归档证据；唯一成立的是"零第三方依赖"这一事实，而它恰好说明
+SBOM 必须显式记录标准库与 OS 组件，否则会给客户一个空 SBOM —— 空 SBOM 不是"没有依赖"，
+而是"没有证明"。
 
 判定规则（与 §2.1、§4 一致）：
 
@@ -238,9 +242,11 @@ signtool verify /kp /v /c cgcallout.cat cgcallout.sys
 evidence/release/v<ver>/<yyyyMMddTHHmmssZ>/
   meta.json          # tag、commit sha、workflow run id/URL、runner 镜像、Go/WDK/MSVC 版本、操作者
   build/             # build.log、version.txt（--version 与 go version -m 输出）、build-env.txt
+  dist/              # ART-01…ART-07 + SHA256SUMS（逐制品校验和）
   sbom/              # source.spdx.json、source.cdx.json、<artifact>.spdx.json
   sig/               # <artifact>.sigstore.json、attest/<artifact>.json
   provenance.intoto.jsonl
+  provenance-windows.intoto.jsonl   # MSI/驱动签名链由独立 Windows builder 生成
   vuln/              # govulncheck.txt、grype.json、gitleaks.json
   deps/              # go mod tidy -diff / verify / list 的输出、go.mod、go.sum（若有）
   driver/            # build.log、infverif.txt、cgcallout.cat、sign/（提交 ID + 校验输出）
@@ -264,13 +270,13 @@ evidence/release/v<ver>/<yyyyMMddTHHmmssZ>/
 
 | 编号 | 阻断项 | 事实/证据 | 修复归属 |
 | --- | --- | --- | --- |
-| RB-1 | 制品无法自证版本与提交 | `cmd/crossguard/main.go` 没有 `version`/`commit` 变量，也没有 `--version` 子命令；RG-01 无法通过 | 代码（3 行 + 1 个 flag），需与 CLI usage 测试同步 |
-| RB-2 | 构建不可追溯 | 工作区无 `.git`（`git status` → not a git repository），无 tag；`-buildvcs` 无法写入 `vcs.revision` | 仓库/流程 |
-| RB-3 | 无发布流水线 | `.github/workflows/` 只有 `ci.yml`（P0–P9），无任何 tag 触发的签名/SBOM/provenance 作业（R1–R8 未接入） | CI |
-| RB-4 | 无制品打包 | 无 MSI/WiX 工程、无 `CHANGELOG.md`、无 `dist/` 归档；CI 只 `go build -o /tmp/crossguard` | 工程化 |
+| RB-1 | 制品无法自证版本与提交 | **已修复**：`version/commit/buildDate` 变量、`version`/`--version` 子命令；release 构建注入并校验 `go version -m` | 代码 + release workflow |
+| RB-2 | 构建不可追溯 | 工作区有 `.git`，但仍无 tag/remote；version 注入已就绪，真正的 `vcs.revision` 必须由 tag 构建产生 | 仓库/流程（打 tag） |
+| RB-3 | 无发布流水线 | **已接入**：`.github/workflows/release.yml` 覆盖 build/SBOM/cosign/SLSA/vuln/gate/publish；tag push 缺 `windows_run_id` 会在 gate 失败 | CI（证据待跑） |
+| RB-4 | 无制品打包 | `CHANGELOG.md`、`scripts/release/build.sh`、`dist/` 归档已补；仍无 MSI/WiX 工程 | 工程化（Windows 签名环境） |
 | RB-5 | 驱动无签名链 | 仓库无 `.sys`/`.cat`，CI 不构建驱动，无 Partner Center attestation 记录；INF 有 `CatalogFile = cgcallout.cat` 但该 catalog 不存在 | WDK + Partner Center |
-| RB-6 | 无漏洞扫描 | 无 `govulncheck`/`grype`/`gitleaks` 步骤，也没有扫描报告 | CI（R1） |
-| RB-7 | 依赖锁定未进 CI | 事实层面干净（`go mod verify` 通过、`go mod tidy -diff` 退出 0、`go list -m all` 仅本模块），但无断言；`uses:` 未按 SHA 固定；本机 Go 1.27.4 与 CI 的 1.23 不一致（stdlib 差异使构建不可复现） | CI（R2）+ 加 `toolchain` 固定 |
+| RB-6 | 无漏洞扫描 | **已接入**：CI `supply-chain` 与 release workflow 的 govulncheck/gitleaks/grype | CI（证据待跑） |
+| RB-7 | 依赖锁定未进 CI | **已接入**：`go mod tidy -diff`、`go mod verify`、零依赖/go.sum 断言；`uses:` 已按 SHA 固定；本地 Go 版本由 build-env 记录，发布以 CI 为准 | CI（R2） |
 
 ### 8.2 关于"零第三方依赖"的正确表述
 
@@ -281,7 +287,8 @@ Go 标准库版本、WDF 版本（INF 中 `KmdfLibraryVersion = 1.15`）与驱�
 
 ### 8.3 结论
 
-- **G4 不成立（0/6 子项闭环），发布禁止。** 与 `docs/test-plan.md` §7 的 G4 结论一致。
+- **G4 证据不成立（0/6 子项闭环），发布禁止；工程流水线见 §10。** 与
+  `docs/test-plan.md` §7 的 G4 结论一致。
 - 阻断项全部可修，但 RB-2/RB-5 依赖外部条件（真实 git 仓库、WDK 构建机、Partner Center 账号、
   EV/HSM 签名通道），不能在当前交付机内闭环 —— 因此本报告口径为"方案已就绪，门禁未通过"，
   不允许任何形式的"先发布后补"。
@@ -303,3 +310,49 @@ Go 标准库版本、WDF 版本（INF 中 `KmdfLibraryVersion = 1.15`）与驱�
 
 前 3 步（RB-1、RB-7/R2、RB-6/R1）全部在仓库内可完成，且能给后续门禁提供可信锚点；
 需要我现在就把这三步落地（含 `release.yml` 骨架与对应 archtest）吗？
+
+## 10. 工程实现状态（2026-12-09）
+
+本节记录"把 G4 从文档变成可执行流水线"这一轮的实际落点。它不改变第 2 节任何
+RG 行的状态：**只有真实 tag 发布产生的 evidence 目录通过 release-check 和
+verify.sh，RG 行才允许改成"已闭环"**。
+
+| 能力 | 落点 | 状态 |
+| --- | --- | --- |
+| 版本坐标 RG-01 | `serverfw version` / `--version`，build.sh 注入 version/commit/buildDate，构建后校验 `go version -m` | 代码完成 |
+| 可复现构建 R3 | `scripts/release/build.sh`：三目标交叉编译、`-trimpath -buildvcs=true`、`SHA256SUMS`、`meta.json`、`build-env.txt` | 代码完成 |
+| SBOM RG-02/03 | `scripts/release/sbom.sh` + release workflow 的 `anchore/sbom-action` | 流水线就绪，待真实运行 |
+| cosign RG-04 | `scripts/release/sign.sh`：仅 GitHub OIDC keyless；逐制品 `sign-blob` + SPDX `attest-blob`，并立即 `verify-blob` | 流水线就绪，待真实签名 |
+| provenance RG-05 | release workflow 调用 SLSA generic generator v2.1.0，按 build 的 sha256 生成 provenance | 流水线就绪，待真实 tag |
+| 依赖锁定 RG-06 | CI `supply-chain` job：`go mod tidy -diff`、`go mod verify`、零依赖/ go.sum 断言；所有 `uses:` 按 commit SHA 固定 | 已接入 CI |
+| 漏洞扫描 RG-07/08 | CI 与 release workflow：govulncheck、gitleaks、grype（fail-on high） | 已接入，待运行报告 |
+| 安装包/驱动签名 RG-09/10/11/13 | release workflow 要求独立 `windows-evidence` artifact（MSI、sys、cat、inf、signtool、InfVerif、changelog、`provenance-windows.intoto.jsonl`）；回滚包由 `scripts/release/rollback.sh` 单独产出 | **仍缺 Windows WDK/WHCP/EV 环境** |
+| 证据门禁 | `serverfw release-check -dir`：结构校验 + provenance subject 与 SHA256SUMS 绑定；`scripts/release/verify.sh`：cosign/slsa-verifier 密码学校验 | 代码完成 |
+| 回滚包 RG-13 | `scripts/release/rollback.sh`：打包前版本 dist/sig/sbom/provenance，生成 MANIFEST/ROLLBACK/verify.sh，并签名 tar.gz | 脚本完成 |
+
+### 8.1 本地可验证与不可验证
+
+可验证（不需要网络/签名身份）：
+
+    go test ./...
+    go run ./cmd/serverfw release-check -dir <evidence>   # 缺少证据时返回非零
+    go run ./cmd/serverfw version
+
+不可在本机验证（必须外部身份/主机）：
+
+- GitHub OIDC keyless cosign 与 SLSA provenance（需要真实仓库 tag 与 Actions run）；
+- Microsoft WHCP / EV/HSM 的 MSI 与 cgcallout.cat 签名；
+- Windows WDK 目标机上的驱动构建、InfVerif、Driver Verifier。
+
+### 8.2 为什么不能直接把 RG 行改成"已闭环"
+
+当前仓库仍无 tag、无 remote；本机没有 OIDC、cosign 密钥、Windows WDK、EV 证书。
+把状态改成"已闭环"会违反本文件开头的三条不可协商规则，也会让
+`TestReleaseGatesAreBlocking` 变成一张漂亮的空头支票。正确做法是：
+
+1. 在真实仓库打不可变 tag；
+2. 运行 release workflow，产出六个子项的 evidence；
+3. `serverfw release-check` 与 `scripts/release/verify.sh` 均通过；
+4. 才把对应 RG 行的状态改成"已闭环"，并把 evidence 归档。
+
+在此之前，G4 的准确表述是：**工程就绪、证据阻断、禁止发布**。

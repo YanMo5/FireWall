@@ -1,20 +1,26 @@
 # CrossGuard Windows WFP Callout 驱动：设计与验证契约
 
-本文是 `driver/wfp` 的实现说明与验收依据，对应 `AI_CONTEXT.md` 11.1/11.2 的
+本文是 `drivers/wfp` 的实现说明与验收依据，对应 `AI_CONTEXT.md` 11.1/11.2 的
 最低工程要求与验收清单第 6 项（ALE 层 pending 操作被第三方终结）。
 
 结论都可以在代码里定位：文中每个小节都标注了实现文件与函数名。
+
+> **定位（ADR-0006）**：服务器防火墙转换以 Linux nftables 为主线，Windows/WFP 保留为
+> **一等编译目标、实验性数据面**：每条策略仍必须给出 WFP 编译结果或显式拒绝，但服务器侧
+> 主机保护（暴破封禁、内核参数基线）只在 Linux 落地，差异见
+> [`docs/server-firewall.md`](server-firewall.md) §4.1。本文的驱动契约与验证要求不因此降低。
+
 
 ## 1. 交付物与文件布局
 
 | 文件 | 内容 | 关键约束 |
 | --- | --- | --- |
-| `driver/wfp/cgcallout.h` | ABI（IOCTL、结构体、状态/判定枚举）、GUID、`CG_DEVICE_CTX`/`CG_PEND_CTX`、函数原型 | 顶部注释固化 P0-1/P0-2 与已核对的 WFP API 事实 |
-| `driver/wfp/cgdriver.c` | `DriverEntry`（非 PnP）、控制设备、callout 注册/注销、卸载排空、IOCTL 分发 | INF 侧无 `EvtDeviceAdd`；DYNAMIC BFE 会话 |
-| `driver/wfp/cgclassify.c` | `CgClassifyFn`/`CgNotifyFn`、判定缓存、`CgSubmitVerdict`、`CgReportPending` | classifyFn 不等待、不阻塞、不分配大块内存 |
-| `driver/wfp/cgpend.c` | `CG_PEND_CTX` 生命周期、`CgFlowDeleteFn`、`CgCompletePending`、PASSIVE worker、超时 | `FwpsCompleteOperation0` 唯一出口 |
-| `driver/wfp/cglog.c` | ETW provider + 错误日志 + IRQL 安全的延迟环形缓冲 | DISPATCH_LEVEL 只入环形缓冲 |
-| `driver/wfp/cgcallout.inf` | 显式限定 `NTamd64.10.0...17763`（Win10 1809 / Server 2019 起） | 无未标注 OS 版本的安装节 |
+| `drivers/wfp/cgcallout.h` | ABI（IOCTL、结构体、状态/判定枚举）、GUID、`CG_DEVICE_CTX`/`CG_PEND_CTX`、函数原型 | 顶部注释固化 P0-1/P0-2 与已核对的 WFP API 事实 |
+| `drivers/wfp/cgdriver.c` | `DriverEntry`（非 PnP）、控制设备、callout 注册/注销、卸载排空、IOCTL 分发 | INF 侧无 `EvtDeviceAdd`；DYNAMIC BFE 会话 |
+| `drivers/wfp/cgclassify.c` | `CgClassifyFn`/`CgNotifyFn`、判定缓存、`CgSubmitVerdict`、`CgReportPending` | classifyFn 不等待、不阻塞、不分配大块内存 |
+| `drivers/wfp/cgpend.c` | `CG_PEND_CTX` 生命周期、`CgFlowDeleteFn`、`CgCompletePending`、PASSIVE worker、超时 | `FwpsCompleteOperation0` 唯一出口 |
+| `drivers/wfp/cglog.c` | ETW provider + 错误日志 + IRQL 安全的延迟环形缓冲 | DISPATCH_LEVEL 只入环形缓冲 |
+| `drivers/wfp/cgcallout.inf` | 显式限定 `NTamd64.10.0...17763`（Win10 1809 / Server 2019 起） | 无未标注 OS 版本的安装节 |
 
 驱动是 **KMDF 非 PnP 驱动**（`WdfDriverInitNonPnpDriver`）：WFP 是已存在的过滤
 引擎，驱动不挂在任何设备栈上，因此没有 `EvtDeviceAdd`，由 `DriverEntry` 显式创建
@@ -174,7 +180,7 @@ DACL 仅 `SYSTEM` 与 `Builtin\Administrators`。
 | `CG_IOCTL_SET_CONTEXT` (0x803) | WRITE | `CG_CONTEXT_REQUEST` | – | 字符串超长 → `STATUS_INVALID_PARAMETER` |
 | `CG_IOCTL_TEST_ABORT_FLOW` (0x8F0) | WRITE | `CG_VERDICT_REQUEST`（只用 `FlowId`） | – | 仅 `CG_FAULT_INJECT` 构建存在 |
 
-`CG_STATUS_REPLY.State` 与 `internal/windowsagent.DriverStatus` 一一对应：
+`CG_STATUS_REPLY.State` 与 `internal/agent/windows.DriverStatus` 一一对应：
 
 | 驱动 `CG_STATE` | 值 | Go `DriverStatus` | agent 行为 |
 | --- | --- | --- | --- |
@@ -195,16 +201,23 @@ DACL 仅 `SYSTEM` 与 `Builtin\Administrators`。
 
 ### 5.1 与 `DriverClient` 的差距（Phase 1 待补）
 
-`internal/windowsagent/plane.go` 的 `DriverClient` 还需要
+`internal/agent/windows/plane.go` 的 `DriverClient` 还需要
 `SnapshotFilters`/`ArmWatchdog`/`DisarmWatchdog`/`BeginTransaction`/
 `InstallFilters`/`CommitTransaction`/`AbortTransaction`/`RestoreSnapshot`。
 本阶段 ABI（`CG_ABI_VERSION = 1`）**只实现状态读取与判定交付**，因此：
 
 - 过滤器快照/看门狗/事务这些 IOCTL 尚未定义，agent 侧实现它们是 Phase 1 工作；
+- 在不等待内核 ABI 的情况下，`internal/agent/windows/wfp_windows.go` 用**用户态 WFP API**
+  （`fwpuclnt.dll`）实现了基础 allow/block 过滤与用户态回滚，见
+  [`docs/windows-dataplane.md`](windows-dataplane.md)。它不替代本文的 callout 工程，
+  但让 Windows 单机在装不了签名驱动时仍有可用的过滤路径；
 - 驱动在 `CG_IOCTL_GET_STATUS` 中已经报告 `State`，agent 可以在这些 IOCTL 落地
   之前用"状态 + 判定"链路做端到端 PoC；
 - ABI 结构体一律定长、显式保留字段，后续新增 IOCTL 不改变已有结构的布局，
-  `CG_ABI_VERSION` 只在破坏性变更时递增。
+  `CG_ABI_VERSION` 只在破坏性变更时递增；
+- v3 的过滤器管理 IOCTL（快照/事务/看门狗/恢复）设计已冻结在
+  [`docs/adr/0007-wfp-filter-abi.md`](adr/0007-wfp-filter-abi.md)，实现与签名是本机
+  环境无法完成的下一步（缺 `WindowsKernelModeDriver10.0` 工具集、无提权测试机）。
 
 ## 6. 日志：ETW + Windows 事件日志
 

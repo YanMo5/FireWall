@@ -1,7 +1,7 @@
 # CrossGuard 测试计划与失效注入验收
 
 - 状态：阶段 8（管理面加固交付）适用版本
-- 日期：2026-11-19
+- 日期：2026-11-19（最近执行：2026-12-14）
 - 关联：`AI_CONTEXT.md` 13（测试与验收）、`docs/linux-agent.md` 6（G2 清单）、
   `docs/wfp-driver.md` 8（故障注入矩阵）、`docs/policy-engine.md`（L1-L4）、
   `docs/management-api.md`（管理面契约）、`docs/adr/0002`、`docs/adr/0003`
@@ -28,10 +28,10 @@
 | 层 | 被测对象 | 执行入口 | 能证明什么 | 不能证明什么 |
 | --- | --- | --- | --- | --- |
 | 单元 | 策略模型、L1/L2、地址/端口解析、编译排序 | `go test ./internal/policy/ ./internal/compiler/` | 拒绝路径、归一化、确定性 | 真实内核/驱动的行为 |
-| 数据面模型 | nftables / WFP 判定模型 | `go test ./internal/engines/...` | "规则文本到判定"的语义 | 内核是否真的这样匹配 |
+| 数据面模型 | nftables / WFP 判定模型 | `go test ./internal/backends/...` | "规则文本到判定"的语义 | 内核是否真的这样匹配 |
 | 契约（G3） | 共享 fixture + 双目标编译 + 双模型判定 + 边界抽样 | `go test ./internal/semantic/` | 两侧语义一致、指纹一致 | 真实主机上的性能与失效行为 |
-| Agent 集成 | 六步协议、状态机、票据、探针、回滚保留 | `go test ./internal/linuxagent/ ./internal/windowsagent/ ./internal/platform/` | 顺序不可越、失败不拆安全网 | 真实 nft/systemd/驱动 |
-| 管理面集成 | HTTP、RBAC、会话、CSRF、限流、审计链、下发编排 | `go test ./internal/management/ ./cmd/crossguard/` | API 契约、越权与拒绝路径 | 真实 agent 连接与网络分区 |
+| Agent 集成 | 六步协议、状态机、票据、探针、回滚保留 | `go test ./internal/agent/linux/ ./internal/agent/windows/ ./internal/platform/` | 顺序不可越、失败不拆安全网 | 真实 nft/systemd/驱动 |
+| 管理面集成 | HTTP、RBAC、会话、CSRF、限流、审计链、下发编排 | `go test ./internal/api/ ./cmd/serverfw/` | API 契约、越权与拒绝路径 | 真实 agent 连接与网络分区 |
 | 架构红线 | 分层、TLS 下限、无 `flush ruleset`、文档与路由一致 | `go test ./internal/archtest/` | 设计约束不会静默失守 | 约束之外的新缺陷 |
 | 模糊 | 策略解析、地址/端口解析、指纹解析、fixture 解析、编译管线 | `go test -fuzz=...` | 恶意输入不 panic、不静默放宽 | 语义正确性（由契约层负责） |
 | 性能 | 控制面编译/预检；数据面 PPS/吞吐/时延/并发 | `go test -bench`（控制面）；实验室打流（数据面） | 容量与回归趋势 | 生产容量承诺 |
@@ -42,22 +42,24 @@
 > "本机"= 交付评审机（Windows，Go 工具链在 `F:\gotoolchain\go`，无 gcc）。
 > CI 的等价步骤见第 6 节；CI 通过也必须附运行链接，不能只写"应该会过"。
 
-| 编号 | 命令 | 环境 | 当前状态（2026-11-19） |
+| 编号 | 命令 | 环境 | 当前状态（2026-12-14） |
 | --- | --- | --- | --- |
 | E1 | `gofmt -l cmd internal` | 任意 | ✅ 无输出 |
 | E2 | `go vet ./...` | 任意 | ✅ 通过 |
-| E3 | `go build ./...` | linux/amd64 + windows/amd64 | ✅ 通过（本机交叉） |
-| E4 | `go test ./... -count=1` | 本机 | ✅ 11 个包全部通过 |
-| E5 | `go test -race ./...` | 需 cgo/gcc | ❌ **未闭环**：本机无 `gcc`，`-race` 无法构建；合并前必须在 CI（ubuntu）附链接 |
+| E3 | `go build ./...` | linux/amd64 + windows/amd64 | ✅ 通过（本机交叉；Linux 测试二进制 15 个也构建成功） |
+| E4 | `go test ./... -count=1` | 本机 + 服务器 Linux | ✅ 15 个包全部通过；服务器 `-test.shuffle=on` 15/15 通过 |
+| E5 | `go test -race ./...` | 需 cgo/gcc | ❌ **本机/服务器无 race 工具链**；CI 有该步骤，但本次未附 CI 运行链接 |
 | E6 | `go test -run 'TestSemanticContract|TestMatrix' ./internal/semantic/` | 任意 | ✅ 11 用例 / 53 包 / 5 拒绝用例（9 次目标检查） |
-| E7 | `go test -run '^$' -fuzz '^FuzzParseAddress$' -fuzztime=10s ./internal/policy/` | 任意 | ✅ 本机 343,491 次执行无失败 |
-| E8 | `go test -run '^$' -fuzz '^FuzzCompilePolicy$' -fuzztime=10s ./internal/semantic/` | 任意 | ✅ 本机 460,288 次执行无失败 |
+| E7 | `go test -run '^$' -fuzz '^FuzzParseAddress$' -fuzztime=8s ./internal/policy/` | 服务器 Linux | ✅ 605,320 次执行无失败 |
+| E8 | `go test -run '^$' -fuzz '^FuzzCompilePolicy$' -fuzztime=8s ./internal/semantic/` | 服务器 Linux | ✅ 497,089 次执行无失败 |
 | E9 | `go test -run '^$' -bench . -benchtime=200x ./internal/semantic/` | 任意 | ✅ 基线：编译双目标 16.3µs、契约 161µs、矩阵 652µs（i7-12700H） |
-| E10 | `crossguard preflight -f examples/edge-web.json`（及 `linux-baseline.json`） | 任意 | ✅ 通过（CI 也作为发布门禁） |
+| E10 | `serverfw preflight -f examples/edge-web.json`（及 `linux-baseline.json`） | 任意 | ✅ 通过（CI 也作为发布门禁） |
 | E11 | `go test -count=1 -v ./internal/archtest/` | 任意 | ✅ 通过（含 `TestTestPlanIsEvidenceBacked`，即本文自身的一致性检查） |
 | E12 | 真实主机/驱动用例（第 4 节 FI-1…FI-6、`docs/failure-injection.md` 的 FI-01…FI-08、第 3 节 COMPAT） | Linux 主机 + WDK 目标机 | ⛔ **未执行**，见第 8 节缺口 |
 | E13 | `go test -run 'TestReleaseGatesAreBlocking' ./internal/archtest/`（同批含 `TestNoSuppressedCIGates`） | 任意 | ✅ 通过（发布门禁文档自身一致 + workflow 无门禁软化；见 `docs/release-gates.md`） |
 | E14 | `go test -run 'TestFailureInjectionCardsAreComplete' ./internal/archtest/` | 任意 | ✅ 通过（8 张实验卡 7 列齐全、证据列指向 `evidence/`、判据无"预期正常"、卡全部映射到 13.3 与 G2；见 `docs/failure-injection.md`） |
+| E15 | 服务器只读 E2E：v5/TLS/agent/logs/metrics/nft/restore/Docker/端口/audit | 20.255.57.156 | ✅ 2026-12-14：policy v5、agent 5、TLS ok、score 13/D、audit 106、logs v5/accept、logs_dropped=0、restore checksum/nft check、8080/5432 外网超时 |
+| E16 | 服务器 fuzz 其余目标 | 服务器 Linux | ✅ ParseFingerprint 901,119；ParsePort 687,061；FixtureLoad 159,960 execs 无失败 |
 
 ## 3. 测试计划表
 
@@ -169,7 +171,7 @@ Fuzz 目标同时是普通单元测试（种子语料每次 `go test` 都重放�
 
 ### FI-1 Linux Agent 进程崩溃：规则集是否继续生效、是否被清空
 
-- **注入手段**：在已确认策略的主机上 `systemctl kill -s SIGKILL crossguard-agent`
+- **注入手段**：在已确认策略的主机上 `systemctl kill -s SIGKILL serverfw`
   （或 `kill -9` 直接杀进程），再在 apply 过程中（timer 已武装、candidate 已加载）
   重复一次。整机崩溃/重启是**另一张卡**（`docs/failure-injection.md` FI-08），其预设是
   fail-open，不得并入本卡结论。
@@ -445,7 +447,7 @@ evidence/FI-<n>/<UTC timestamp>/
 | P5 | 竞态 | `go test -race ./...`（ubuntu，自带 gcc） | 是 | 数据竞争；本次交付的本机未证，以链接为准 |
 | P6 | 覆盖率 | 每个逻辑包 ≥70% | 是 | 覆盖回退 |
 | P7 | 模糊时长 | `go test -run '^$' -fuzz '^FuzzParseAddress$' -fuzztime=20s ./internal/policy/`，Port / Fingerprint / FixtureLoad / CompilePolicy 同式 | 是 | 解析器或编译管线在恶意输入下崩溃 |
-| P8 | L3 差分 + 发布门禁 | `go test -run Matrix ./internal/semantic/`；`crossguard preflight -f examples/*.json` | 是 | 语义漂移或示例不可发布；**矩阵 diff 无豁免** |
+| P8 | L3 差分 + 发布门禁 | `go test -run Matrix ./internal/semantic/`；`serverfw preflight -f examples/*.json` | 是 | 语义漂移或示例不可发布；**矩阵 diff 无豁免** |
 | P9 | Windows 原生 | `windows-latest`：`go build`、`go vet`、`go test ./...` | 是 | Windows agent 只能在 Linux runner"编译通过"不算证明 |
 | P10 | 控制面性能基线 | `go test -run '^$' -bench . -benchtime=200x ./internal/semantic/`，结果附 artifact | 警告 | 趋势劣化 >20% 需评审（暂不阻断，先积累 10 个基线点） |
 | P11 | 数据面性能（实验室） | 第 3.4 节 TC-PERF-001…003 | 发布阻断 | 无数据即视为未验证 |
@@ -468,14 +470,15 @@ evidence/FI-<n>/<UTC timestamp>/
 | G1 安全下发 | 六步顺序、状态机越序拒绝、探针失败保留回滚、票据单次、Confirm 早于 Probe 拒绝、管理面下发编排、TLS/CSRF/RBAC | 回滚 runbook | FI-2 真实计时、管理面分区（FI-4 实机） | **代码层成立，实机未证** |
 | G2 失效可预期 | 用户态全部拒绝路径、漂移检测（拉取式）、孤儿 timer 诊断、Windows watchdog 协议 | 驱动 rundown 设计（ADR-0002） | `docs/failure-injection.md` 的 FI-01 崩溃存活、FI-02 僵死、FI-04 实机分区、FI-06 蓝屏残留、FI-07 内核竞态、FI-08 重启 fail-open、周期巡检调度、兼容矩阵（8 张卡全部未执行） | **显著缺口，不得宣称已满足** |
 | G3 语义一致性 | 11 用例 / 53 包 / 5 拒绝用例两侧一致；矩阵抽样零 diff；指纹平台中立且顺序敏感；负向对照证明门禁非恒真 | —— | 仅有 IPv4 五元组；进程/用户维度按设计拒绝 | **本版成立（范围受限于 IPv4 五元组）** |
-| G4 供应链基线 | 无 | `docs/release-gates.md`（14 项 RG 门禁方案） | SBOM、cosign、provenance、安装包/驱动签名、依赖锁定与漏洞扫描（方案已就绪，无一项闭环） | **不成立，禁止发布** |
+| G4 供应链基线 | 版本坐标、`release-check`、CI 依赖/漏洞扫描、SBOM/签名/SLSA 脚本与 release workflow 已接入（2026-12-09） | `docs/release-gates.md`（14 项 RG 门禁方案） | 真实 tag 的 SBOM/cosign/provenance evidence；Windows MSI/驱动 WHCP+EV 签名；P0 扫描报告 | **工程就绪，证据未闭环，禁止发布** |
 
 ## 8. 缺口清单（按阻断对象）
 
-1. **G4 全部缺失**（发布阻断）：无 SBOM 生成、无 cosign 签名/来源证明、无 MSI/INF 签名
-   验证、无漏洞扫描与依赖锁定报告。当前仅"零第三方依赖"这一点是事实，但它不是供应链
-   证明。门禁方案与体检结论见 `docs/release-gates.md`（RG-01…RG-14、RB-1…RB-7、F1…F9
-   失败处置、M1…M5 升级/回滚演练），该文档同样受 `TestReleaseGatesAreBlocking` 保护。
+1. **G4 证据仍未闭环**（发布阻断）：工程侧已补 `serverfw version`、
+   `release-check`、build/SBOM/sign/vuln/verify/rollback 脚本与 release workflow，
+   CI 已跑依赖/漏洞扫描（见 `docs/release-gates.md` §10）；但真实 tag 的 SBOM/cosign/
+   provenance evidence、Windows MSI/驱动 WHCP+EV 签名、P0 扫描报告仍不存在。当前仅
+   "零第三方依赖 + 流水线就绪"是事实，它不是一份已签发的供应链证明。
 2. **FI-01…FI-08 需要真实主机与 WDK 目标机**（发布阻断）：本仓库只能证明协议与诊断路径，
    不能证明崩溃存活、僵死回滚、定时恢复、蓝屏残留、内核竞态与重启持久化。实验卡见
    `docs/failure-injection.md`（7 列卡片 + `verdict.json` 结构 + 时间线格式，受

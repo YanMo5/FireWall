@@ -2,7 +2,7 @@
 
 本文描述 Linux 数据面（nftables）的安全下发实现：强制六步协议、`SafetyTicket`
 契约、状态机、错误码、回滚文件/定时器命名与幂等性、失效注入测试清单，以及权限、
-兼容性、日志与性能要求。所有结论都能在 `internal/linuxagent`、`internal/platform`
+兼容性、日志与性能要求。所有结论都能在 `internal/agent/linux`、`internal/platform`
 的代码与测试中找到对应证据。
 
 ## 0. 评审结论
@@ -133,6 +133,37 @@ candidate-checked --(2b ok)--> snapshot-captured --(3 verified)--> armed
 - 回环不再隐式放行。此前 `iif lo accept` 排在所有规则之前，任何针对 127.0.0.1 的
   deny 都会失效，而语义模型看不到这个例外。需要本机回环流量的策略必须显式放行它。
 
+## 4.4.1 防护档与暴破封禁（ADR-0006 S3）
+
+渲染器接受一个**主机级防护档**（`management.Hardening` → `linuxagent.Hardening`），
+由 `-local-agent` 部署在启动时接成 provider：每次 `writeCandidate` / `DryRun` 都按
+"当下"的档渲染，因此运维改了开关，下一份候选与 L4 预检都会反映它。关闭的项**整条不出现**，
+不是换成更弱的规则。
+
+暴破封禁在 input 链顶部落成：
+
+```nft
+set cg_ban4 { type ipv4_addr; flags dynamic,timeout; timeout 3600s; size 65536 }
+...
+ip saddr @cg_ban4 drop comment "cg:bruteforce-ban"      # 在 established 捷径之前
+tcp dport { 22 } ct state new \
+  meter cg_bf { ip saddr limit rate over 6/minute burst 6 packets } \
+  update @cg_ban4 { ip saddr } drop comment "cg:bruteforce-detect"
+```
+
+- 每源 meter，不是一个全局阈值：一个吵的源只能封自己；
+- 命中即 `update` 进集合并立刻丢弃当前包；超时由内核执行，agent 不需要自己的定时器；
+- 集合有 `size` 上限，不能靠伪造源地址把内核内存打满；
+- 封禁只作用于 input；output 链不引用 `cg_ban4`，避免把本机地址误封。
+
+同一 input 链还按防护档渲染：ICMP echo 限速、每源 UDP 新建限速、80/443 每源新建限速，
+以及空 TCP 标志 / FIN+SYN 丢弃（`cg:null-flags`、`cg:bad-flags`）。这些都是"削弱"
+而不是"消除"流量型攻击；SYN Cookies 与连接表上限属于内核参数基线，未接管。
+
+候选脚本在步骤 1 渲染后**原文保存在会话里**，步骤 4 用它逐字节比对磁盘上的
+`candidate.nft`，而不是重新渲染：防护档在 prepare 与 apply 之间被修改时，重新渲染会
+产生"文件与期望不一致"的假拒绝，而真正被内核校验过的正是那份原文。
+
 ## 4.5 流量数据监控
 
 监控由两个数据源合成，任何一个降级都不影响另一个：
@@ -152,7 +183,7 @@ candidate-checked --(2b ok)--> snapshot-captured --(3 verified)--> armed
 
 对外两个入口：
 
-- 本机：`crossguard monitor [-interval 2s] [-count N] [-json] [-proc /proc/net/dev]`；
+- 本机：`serverfw monitor [-interval 2s] [-count N] [-json] [-proc /proc/net/dev]`；
 - 管理面：`GET /api/v1/agents/{id}/traffic`（`agent:read`），未接线时 `503 not_configured`。
 ## 5. 命名规范与幂等性
 

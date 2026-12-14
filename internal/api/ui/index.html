@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#070c13">
+<title>CrossGuard · 服务器防火墙运维视图</title>
+<link rel="stylesheet" href="/ui/app.css">
+<script src="/ui/app.js" defer></script>
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 16 9 5 9-5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6L12 3Z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5"/><path d="M15 8l4 4-4 4"/><path d="M19 12H9"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18L12 4Z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m14 6 4 4"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+</svg>
+
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<section id="login" class="login hidden">
+  <div class="login-aside">
+    <div class="login-brand">
+      <span class="mark">CG</span>
+      <div><strong>CrossGuard</strong><span>Server Firewall</span></div>
+    </div>
+    <h1>把主机边界<br>收进一块屏幕</h1>
+    <p class="login-lead">策略、服务暴露面、23 项安全基线、规则命中与九类防护开关集中在一处。
+      所有结论来自运行状态；需外接的能力只显示“需外接”，不会伪装成已落实。</p>
+    <div class="login-features">
+      <div><svg class="icon"><use href="#i-shield"/></svg><b>23 项基线</b><span>逐项证据与整改动作</span></div>
+      <div><svg class="icon"><use href="#i-layers"/></svg><b>服务目录</b><span>端口、协议与来源白名单</span></div>
+      <div><svg class="icon"><use href="#i-lock"/></svg><b>管理口自锁防护</b><span>编译期可达性证明</span></div>
+      <div><svg class="icon"><use href="#i-pulse"/></svg><b>实时遥测</b><span>nftables / WFP 双数据面</span></div>
+    </div>
+    <p class="login-foot">Linux nftables · Windows WFP · 本地哈希链审计</p>
+  </div>
+  <div class="login-panel">
+    <div class="login-card">
+      <span class="eyebrow">OPERATOR ACCESS</span>
+      <h2>登录运维控制台</h2>
+      <p class="login-sub">使用管理员或审计员账号进入。会话失效会自动退回此页。</p>
+      <form id="loginForm" autocomplete="on">
+        <label class="field">用户名
+          <input id="username" name="username" autocomplete="username" spellcheck="false" required>
+        </label>
+        <label class="field">密码
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" id="loginButton" class="btn primary block">登录</button>
+        <p id="loginError" class="error" role="alert"></p>
+      </form>
+      <div class="login-note">
+        <svg class="icon"><use href="#i-lock"/></svg>
+        <span>HTTPS 下使用 HttpOnly + SameSite=Strict 会话 Cookie；明文环回开发模式改用 Bearer，令牌只保存在本页 sessionStorage。</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div id="app" class="app hidden">
+  <div id="navScrim" class="nav-scrim" hidden></div>
+  <aside id="sidebar" class="sidebar">
+    <div class="brand">
+      <span class="mark">CG</span>
+      <div><strong>CrossGuard</strong><span>Server Firewall</span></div>
+      <button type="button" id="navClose" class="icon-btn nav-close" aria-label="收起导航"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+
+    <nav id="nav" class="nav" aria-label="主导航">
+      <div class="nav-group">
+        <span class="nav-title">运行态势</span>
+        <button type="button" data-page="dashboard" class="active"><svg class="icon"><use href="#i-grid"/></svg><span>安全总览</span></button>
+        <button type="button" data-page="exposure"><svg class="icon"><use href="#i-layers"/></svg><span>服务暴露面</span></button>
+        <button type="button" data-page="baseline"><svg class="icon"><use href="#i-shield"/></svg><span>安全基线</span></button>
+        <button type="button" data-page="rules"><svg class="icon"><use href="#i-list"/></svg><span>规则审计</span></button>
+        <button type="button" data-page="audit"><svg class="icon"><use href="#i-lock"/></svg><span>审计日志</span></button>
+        <button type="button" data-page="hardening"><svg class="icon"><use href="#i-sliders"/></svg><span>防护策略</span></button>
+      </div>
+      <div class="nav-group module-group">
+        <span class="nav-title">防护模块 <em id="moduleCount">23</em></span>
+        <div id="moduleNav" class="module-nav"></div>
+      </div>
+      <div class="nav-group">
+        <button type="button" data-page="manual"><svg class="icon"><use href="#i-eye"/></svg><span>人工复验</span><span id="manualBadge" class="nav-badge zero">0</span></button>
+      </div>
+    </nav>
+
+    <div class="side-foot">
+      <div class="fleet-line">
+        <span id="fleetDot" class="status-dot"></span>
+        <span id="fleetState">未连接</span>
+      </div>
+      <div class="side-meta">
+        <span>运维视图 v1</span>
+        <button type="button" id="logoutBtn" class="link-btn"><svg class="icon"><use href="#i-logout"/></svg>退出</button>
+      </div>
+    </div>
+  </aside>
+
+  <main id="main" class="main">
+    <header class="topbar">
+      <button type="button" id="menuBtn" class="icon-btn menu-btn" aria-label="打开导航" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
+      <div class="page-head">
+        <span class="eyebrow" id="pageEyebrow">SERVER FIREWALL / OPS</span>
+        <h1 id="pageTitle">安全总览</h1>
+        <p id="pageSubtitle">机群、暴露面、基线与防护状态</p>
+      </div>
+      <div class="top-actions">
+        <span id="liveState" class="live-pill ok"><i></i><span>实时</span></span>
+        <span id="updatedAt" class="muted">—</span>
+        <span id="clock" class="clock">--:--:--</span>
+        <button type="button" id="refreshBtn" class="btn ghost" title="立即刷新全部数据"><svg class="icon spin-target"><use href="#i-refresh"/></svg><span>刷新</span></button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <div class="pages">
+      <section id="page-dashboard" class="page" data-page="dashboard">
+        <div class="kpi-grid">
+          <article class="kpi score-card">
+            <div class="kpi-ring">
+              <svg viewBox="0 0 120 120" class="ring" aria-hidden="true">
+                <circle class="ring-bg" cx="60" cy="60" r="50"/>
+                <circle id="scoreRingFg" class="ring-fg" cx="60" cy="60" r="50"/>
+              </svg>
+              <div class="ring-center">
+                <span id="kpiScore" class="ring-value">—</span>
+                <small>安全评分</small>
+              </div>
+            </div>
+            <div class="kpi-body">
+              <span class="kpi-label">安全评分 <b id="kpiScoreGrade" class="grade">—</b></span>
+              <div id="scoreBreakdown" class="score-breakdown"></div>
+              <span id="scoreHint" class="kpi-sub">23 项基线 + 高危策略发现</span>
+            </div>
+          </article>
+
+          <article class="kpi">
+            <span class="kpi-label"><svg class="icon"><use href="#i-layers"/></svg>服务暴露面</span>
+            <div class="kpi-value"><span id="kpiServices">—</span><small>个服务</small></div>
+            <span class="kpi-sub"><b id="kpiAny">—</b> 个对任意来源开放</span>
+            <span class="mini-bar"><i id="exposureMiniBar"></i></span>
+          </article>
+
+          <article class="kpi">
+            <span class="kpi-label"><svg class="icon"><use href="#i-server"/></svg>在线主机</span>
+            <div class="kpi-value"><span id="kpiHosts">—</span><small>台</small></div>
+            <span class="kpi-sub" id="kpiHostSub">Linux / Windows 数据面</span>
+            <span class="mini-bar"><i id="hostMiniBar"></i></span>
+          </article>
+
+          <article class="kpi">
+            <span class="kpi-label"><svg class="icon"><use href="#i-shield"/></svg>防护开启</span>
+            <div class="kpi-value"><span id="kpiHardening">—</span><small>项</small></div>
+            <span class="kpi-sub" id="kpiHardeningSub">配置状态；能力以基线为准</span>
+            <span class="mini-bar"><i id="hardeningMiniBar"></i></span>
+          </article>
+
+          <article class="kpi">
+            <span class="kpi-label"><svg class="icon"><use href="#i-lock"/></svg>审计链</span>
+            <div class="kpi-value"><span id="kpiAudit">—</span><small id="kpiAuditEntries"></small></div>
+            <span class="kpi-sub" id="kpiAuditSub">哈希链校验结果</span>
+            <span class="mini-bar"><i id="auditMiniBar"></i></span>
+          </article>
+
+          <article class="kpi">
+            <span class="kpi-label"><svg class="icon"><use href="#i-eye"/></svg>人工复验</span>
+            <div class="kpi-value"><span id="kpiManual">—</span><small>项</small></div>
+            <span class="kpi-sub">待复验 / 过期 / 拒绝 / 待整改</span>
+            <span class="mini-bar"><i id="manualMiniBar"></i></span>
+          </article>
+        </div>
+
+        <section class="card defense-card">
+          <div class="card-head compact">
+            <div><span class="eyebrow">DEFENSE LAYERS</span><h2>四层防线</h2></div>
+            <span class="hint">每一层都给出运行事实；未知不会被当成通过</span>
+          </div>
+          <div id="defenseLayers" class="defense-layers"></div>
+        </section>
+
+        <div class="overview-grid">
+          <section class="card alerts-card">
+            <div class="card-head">
+              <div><span class="eyebrow">ACTIVE SIGNALS</span><h2>告警与待办 <em id="alertCount" class="count">0</em></h2></div>
+              <div id="alertFilters" class="tabs" role="tablist" aria-label="告警级别筛选">
+                <button type="button" class="tab active" data-severity="all">全部</button>
+                <button type="button" class="tab" data-severity="critical">严重</button>
+                <button type="button" class="tab" data-severity="warn">警告</button>
+                <button type="button" class="tab" data-severity="info">提示</button>
+              </div>
+            </div>
+            <div id="alerts" class="alerts"><span class="hint">正在聚合告警…</span></div>
+          </section>
+          <section class="card posture-card">
+            <div class="card-head">
+              <div><span class="eyebrow">POSTURE</span><h2>防护态势</h2></div>
+              <span id="postureAt" class="hint"></span>
+            </div>
+            <p id="postureSummary" class="posture-summary"></p>
+            <div id="controls" class="controls"><span class="hint">正在读取防护状态…</span></div>
+          </section>
+        </div>
+
+        <section class="card traffic-card">
+          <div class="card-head">
+            <div><span class="eyebrow">TELEMETRY</span><h2>机群吞吐与判定</h2></div>
+            <div class="card-tools">
+              <div id="rangeBtns" class="tabs" aria-label="时间窗">
+                <button type="button" class="tab active" data-range="30">1 分钟</button>
+                <button type="button" class="tab" data-range="90">3 分钟</button>
+              </div>
+              <span id="trafficState" class="pill">等待数据</span>
+            </div>
+          </div>
+          <div class="traffic-strip">
+            <div><span>总入向</span><strong id="rxRate">—</strong><small id="rxTotal">—</small></div>
+            <div><span>总出向</span><strong id="txRate">—</strong><small id="txTotal">—</small></div>
+            <div><span>主机 在线/上报</span><strong id="agentCount">—</strong><small id="droppedCount">—</small></div>
+            <div><span>放行 / 阻断</span><strong id="verdicts">—</strong><small id="denyRatio">—</small></div>
+          </div>
+          <div id="chartWrap" class="chart-wrap">
+            <canvas id="spark" width="1200" height="240" role="img" aria-label="机群入向与出向速率随时间变化曲线"></canvas>
+            <div id="chartTip" class="chart-tip" hidden></div>
+            <div id="chartEmpty" class="chart-empty"><span>等待第一个流量样本</span></div>
+          </div>
+          <div class="chart-foot">
+            <div class="legend"><span><i class="swatch rx"></i>入向</span><span><i class="swatch tx"></i>出向</span><span id="chartPeak" class="muted">峰值 —</span></div>
+            <p class="hint">速率由各 agent 对自身两次采样差分；缺样本显示「—」，不会画成 0。</p>
+          </div>
+        </section>
+
+        <div class="overview-grid lower">
+          <section class="card events-card">
+            <div class="card-head"><div><span class="eyebrow">CHANGES</span><h2>动态观测</h2></div><span class="hint">与上一次轮询的差异</span></div>
+            <ul id="events" class="events"><li class="hint">等待变化…</li></ul>
+          </section>
+          <section class="card agents-card">
+            <div class="card-head">
+              <div><span class="eyebrow">FLEET</span><h2>主机 <em id="hostCount" class="count">0</em></h2></div>
+              <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="hostSearch" type="search" placeholder="搜索主机 / 状态" aria-label="搜索主机"></label>
+            </div>
+            <div class="table-wrap">
+              <table id="agentsTable">
+                <thead><tr><th>主机</th><th>系统</th><th>状态</th><th class="num">入向</th><th class="num">出向</th><th class="num">丢包</th><th>防护</th></tr></thead>
+                <tbody><tr><td colspan="7" class="empty-cell">正在读取机群…</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section id="page-exposure" class="page hidden" data-page="exposure">
+        <div id="exposureStats" class="stat-row"></div>
+        <section class="card">
+          <div class="card-head">
+            <div><span class="eyebrow">EXPOSURE</span><h2>服务暴露面</h2></div>
+            <div class="card-tools">
+              <label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="exposureFilter" type="search" placeholder="筛选服务 / 来源" aria-label="筛选暴露面"></label>
+              <span id="exposureAt" class="hint">按已确认策略版本统计</span>
+            </div>
+          </div>
+          <div class="table-wrap tall">
+            <table id="exposureTable">
+              <thead><tr><th>主机</th><th>策略</th><th>服务</th><th>协议 / 端口</th><th>允许来源</th><th>日志</th></tr></thead>
+              <tbody><tr><td colspan="6" class="empty-cell">正在读取服务目录…</td></tr></tbody>
+            </table>
+          </div>
+          <p id="exposureHint" class="hint">正在读取服务目录…</p>
+        </section>
+      </section>
+
+      <section id="page-baseline" class="page hidden" data-page="baseline">
+        <section class="card">
+          <div class="card-head">
+            <div><span class="eyebrow">COMPLIANCE</span><h2>安全基线 <em class="count">23 项</em></h2></div>
+            <div class="card-tools">
+              <div id="baselineFilter" class="tabs" aria-label="基线状态筛选">
+                <button type="button" class="tab active" data-status="all">全部</button>
+                <button type="button" class="tab" data-status="enforced">已落实</button>
+                <button type="button" class="tab" data-status="partial">部分</button>
+                <button type="button" class="tab" data-status="off">未开启</button>
+                <button type="button" class="tab" data-status="external">需外接</button>
+                <button type="button" class="tab" data-status="unknown">未知</button>
+              </div>
+              <span id="baselineAt" class="hint">需外接的能力不会标记为已落实</span>
+            </div>
+          </div>
+          <div id="baselineSummary" class="baseline-summary"></div>
+          <div class="baseline-bar" aria-hidden="true"><div id="baselineBar" class="baseline-bar-inner"></div></div>
+          <div id="baselineGroups" class="baseline-groups"><span class="hint">正在评估基线…</span></div>
+          <div id="baselineFindings" class="bl-findings"></div>
+          <p id="baselineHint" class="hint"></p>
+        </section>
+      </section>
+
+      <section id="page-rules" class="page hidden" data-page="rules">
+        <div class="two-col">
+          <section class="card">
+            <div class="card-head"><div><span class="eyebrow">RULE HYGIENE</span><h2>规则命中审计</h2></div><span id="ruleAuditAt" class="hint">来自主机实时计数器</span></div>
+            <div class="table-wrap tall">
+              <table id="ruleAuditTable">
+                <thead><tr><th>主机</th><th>策略</th><th class="num">检查规则</th><th class="num">0 命中</th><th>说明</th></tr></thead>
+                <tbody><tr><td colspan="5" class="empty-cell">正在读取规则命中…</td></tr></tbody>
+              </table>
+            </div>
+            <p id="ruleAuditHint" class="hint">正在读取规则命中…</p>
+          </section>
+          <section class="card">
+            <div class="card-head"><div><span class="eyebrow">HIT COUNT</span><h2>规则命中</h2></div><span id="rulesAgent" class="hint"></span></div>
+            <div class="table-wrap tall">
+              <table id="rulesTable">
+                <thead><tr><th>规则</th><th>动作</th><th class="num">包</th><th class="num">字节</th></tr></thead>
+                <tbody><tr><td colspan="4" class="empty-cell">选择一台主机查看规则命中。</td></tr></tbody>
+              </table>
+            </div>
+            <p id="rulesHint" class="hint"></p>
+          </section>
+        </div>
+      </section>
+
+      <section id="page-audit" class="page hidden" data-page="audit">
+        <section class="card">
+          <div class="card-head">
+            <div><span class="eyebrow">AUDIT TRAIL</span><h2>审计日志 <em id="auditEntries" class="count">—</em></h2></div>
+            <div class="card-tools">
+              <span id="auditChainState" class="pill">未校验</span>
+              <button type="button" id="auditExport" class="btn ghost">导出 JSONL</button>
+              <button type="button" id="auditVerifyBtn" class="btn ghost">校验链</button>
+            </div>
+          </div>
+          <form id="auditFilters" class="filter-grid">
+            <label class="filter-field">用户
+              <input id="auditActor" type="search" placeholder="用户名或 actorId" autocomplete="off">
+            </label>
+            <label class="filter-field">动作
+              <input id="auditAction" type="search" placeholder="如 policy.apply" autocomplete="off">
+            </label>
+            <label class="filter-field">结果
+              <select id="auditOutcome">
+                <option value="">全部</option>
+                <option value="succeeded">succeeded</option>
+                <option value="failed">failed</option>
+                <option value="denied">denied</option>
+                <option value="aborted">aborted</option>
+                <option value="started">started</option>
+              </select>
+            </label>
+            <label class="filter-field">requestId
+              <input id="auditRequestId" type="search" placeholder="按请求关联" autocomplete="off">
+            </label>
+            <label class="filter-field">源 IP
+              <input id="auditSourceIp" type="search" placeholder="10.0.0.1" autocomplete="off">
+            </label>
+            <label class="filter-field">HTTP 状态
+              <input id="auditStatus" type="number" min="100" max="599" placeholder="200" inputmode="numeric">
+            </label>
+            <label class="filter-field">顺序
+              <select id="auditOrder">
+                <option value="desc">最新优先</option>
+                <option value="asc">最早优先</option>
+              </select>
+            </label>
+            <div class="filter-actions">
+              <button type="submit" class="btn primary">查询</button>
+              <button type="button" id="auditClear" class="btn ghost">清空</button>
+            </div>
+          </form>
+          <div class="table-wrap tall">
+            <table id="auditTable">
+              <thead><tr><th>Seq</th><th>时间</th><th>用户</th><th>角色</th><th>动作</th><th>资源</th><th>结果</th><th>HTTP</th><th>源 IP</th><th>requestId</th></tr></thead>
+              <tbody><tr><td colspan="10" class="empty-cell">打开页面后加载审计记录。</td></tr></tbody>
+            </table>
+          </div>
+          <div class="audit-foot">
+            <span id="auditHint" class="hint">读取审计本身也会写入审计链。</span>
+            <button type="button" id="auditMore" class="btn ghost hidden">加载更多</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="page-hardening" class="page hidden" data-page="hardening">
+        <section class="card hardening-summary-card">
+          <div class="card-head">
+            <div><span class="eyebrow">HOST PROFILE</span><h2>防护开关</h2></div>
+            <span class="hint">关闭任意项都会写入审计；下一次候选渲染生效</span>
+          </div>
+          <div id="hardeningSummary" class="hardening-summary"></div>
+        </section>
+        <div id="switches" class="switches"><span class="hint">正在读取防护档…</span></div>
+        <p id="hardeningHint" class="hint"></p>
+      </section>
+
+      <section id="page-module" class="page hidden" data-page="module">
+        <section class="module-hero">
+          <div class="module-title">
+            <span id="moduleCategory" class="eyebrow"></span>
+            <h2 id="moduleName">—</h2>
+            <p id="moduleEvidence" class="module-evidence">—</p>
+          </div>
+          <div class="module-badges">
+            <span id="moduleStatus" class="pill">—</span>
+            <span id="moduleVerification" class="pill">—</span>
+          </div>
+        </section>
+        <div class="module-grid">
+          <section class="card">
+            <div class="card-head"><h2>整改动作</h2></div>
+            <p id="moduleAction" class="module-action"></p>
+            <p id="moduleMeta" class="hint"></p>
+          </section>
+          <section class="card verify-card">
+            <div class="card-head"><h2>人工二次复验</h2><span id="verifyWho" class="hint"></span></div>
+            <p class="hint">只有核对证据并完成下方清单后才通过。复核与当前证据哈希绑定，证据变化或超过有效期会自动回到“待复验”。</p>
+            <textarea id="verifyNote" rows="4" placeholder="写清复核证据、测试方法和结论（至少 12 个字符）"></textarea>
+            <div class="verify-actions">
+              <button type="button" id="verifyConfirm" class="btn primary">确认通过</button>
+              <button type="button" id="verifyReject" class="btn danger">拒绝 / 需整改</button>
+            </div>
+            <p id="verifyError" class="error" role="alert"></p>
+          </section>
+        </div>
+        <section class="card">
+          <div class="card-head"><h2>复核清单</h2><span class="hint">人工步骤只作为复核依据，不会自动执行</span></div>
+          <div id="moduleChecks" class="check-list"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>复验历史</h2></div>
+          <div id="moduleHistory" class="history"></div>
+        </section>
+      </section>
+
+      <section id="page-manual" class="page hidden" data-page="manual">
+        <section class="card">
+          <div class="card-head">
+            <div><span class="eyebrow">SECOND LINE</span><h2>待人工复验</h2></div>
+            <span class="hint">外部能力、未知状态、部分落实、待整改</span>
+          </div>
+          <div id="manualSummary" class="baseline-summary"></div>
+          <div class="table-wrap tall">
+            <table id="manualTable">
+              <thead><tr><th>模块</th><th>自动状态</th><th>复核状态</th><th>证据</th><th>动作</th></tr></thead>
+              <tbody><tr><td colspan="5" class="empty-cell">正在读取复验队列…</td></tr></tbody>
+            </table>
+          </div>
+          <p id="manualHint" class="hint"></p>
+        </section>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div id="scrim" class="scrim" hidden></div>
+<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+  <div class="drawer-head">
+    <div><span class="eyebrow">DETAIL</span><h3 id="drawerTitle">详情</h3></div>
+    <button type="button" id="drawerClose" class="icon-btn" aria-label="关闭详情"><svg class="icon"><use href="#i-close"/></svg></button>
+  </div>
+  <div id="drawerBody" class="drawer-body"></div>
+</aside>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "apiVersion": "firewall/v1",
+  "kind": "Policy",
+  "metadata": { "name": "lockout-demo", "version": 1 },
+  "spec": {
+    "defaultAction": "deny",
+    "management": [
+      { "name": "ssh", "protocol": "tcp", "port": "22", "source": "10.20.0.0/16" },
+      { "name": "console", "protocol": "tcp", "port": "8443", "source": "10.20.0.0/16" }
+    ],
+    "services": [
+      { "name": "ssh", "priority": 100, "protocol": "tcp", "port": "22", "allowFrom": ["10.20.0.0/16"] }
+    ]
+  }
+}

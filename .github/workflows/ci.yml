@@ -16,8 +16,8 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -51,13 +51,13 @@ jobs:
         run: |
           go test -run '^$' -fuzz '^FuzzParseAddress$' -fuzztime=20s ./internal/policy/
           go test -run '^$' -fuzz '^FuzzParsePort$' -fuzztime=20s ./internal/policy/
-          go test -run '^$' -fuzz '^FuzzParseFingerprint$' -fuzztime=20s ./internal/linuxagent/
+          go test -run '^$' -fuzz '^FuzzParseFingerprint$' -fuzztime=20s ./internal/agent/linux/
           go test -run '^$' -fuzz '^FuzzFixtureLoad$' -fuzztime=20s ./internal/semantic/
           go test -run '^$' -fuzz '^FuzzCompilePolicy$' -fuzztime=20s ./internal/semantic/
 
       - name: upload failing fuzz corpus
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fuzz-corpus
           path: 'internal/**/testdata/fuzz/**'
@@ -82,16 +82,69 @@ jobs:
       # examples. A non-zero exit means the example may not be published.
       - name: publish gate (examples)
         run: |
-          go build -o /tmp/crossguard ./cmd/crossguard
-          /tmp/crossguard preflight -f examples/linux-baseline.json > /dev/null
-          /tmp/crossguard preflight -f examples/edge-web.json > /dev/null
+          go build -o /tmp/serverfw ./cmd/serverfw
+          /tmp/serverfw preflight -f examples/linux-baseline.json > /dev/null
+          /tmp/serverfw preflight -f examples/edge-web.json > /dev/null
+          /tmp/serverfw preflight -f examples/server-web.json > /dev/null
+
+
+  # Supply-chain gates run on every push/PR, not only on a tag: a vulnerability
+  # or a lockfile drift must be caught before it reaches a release branch.
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: dependency lock consistency (RG-06)
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l cmd internal)"
+          go mod tidy -diff
+          go mod verify
+          modules="$(go list -m all | tail -n +2)"
+          if [ -n "$modules" ]; then
+            test -f go.sum
+          fi
+
+      - name: govulncheck (RG-07)
+        run: |
+          set -euo pipefail
+          GOFLAGS= go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+      - name: gitleaks (RG-08)
+        run: |
+          set -euo pipefail
+          GOFLAGS= go install github.com/zricethezav/gitleaks/v8@v8.18.4
+          "$(go env GOPATH)/bin/gitleaks" detect --source . --redact --no-banner             --report-format json --report-path gitleaks.json
+
+      - name: grype source scan (RG-08)
+        id: grype
+        uses: anchore/scan-action@3343887d815d7b07465f6fdcd395bd66508d486a # v3
+        with:
+          path: "."
+          fail-build: true
+          severity-cutoff: high
+          output-format: json
+
+      - name: upload grype report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: grype-report
+          path: ${{ steps.grype.outputs.json }}
+          if-no-files-found: error
 
   # Per-package coverage gate: 70% floor on every package that carries logic.
   coverage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -113,7 +166,7 @@ jobs:
                END { exit bad }' coverage.txt
       - name: upload coverage profile
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage-profile
           path: coverage.out
@@ -124,8 +177,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true

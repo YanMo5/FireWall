@@ -20,11 +20,20 @@ rollback.nft
 /.idea/
 .vscode/
 
-# Windows driver build output (MSBuild, see driver/wfp/cgcallout.vcxproj)
-/driver/wfp/build/
+# Release evidence is archived outside the repository (docs/release-gates.md §7).
+# Committing SBOM/signature bundles bloats the repo and can hide a stale release.
+/evidence/
+
+# Windows driver build output (MSBuild, see drivers/wfp/cgcallout.vcxproj)
+/drivers/wfp/build/
 *.sys
 *.cat
 *.pdb
 *.obj
 *.etl
 
+
+# local-only runtime artifacts
+/.cache/
+/.audit/
+/.toolchain/

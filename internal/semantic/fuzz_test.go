@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crossguard/crossguard/internal/agent/linux"
 	"github.com/crossguard/crossguard/internal/compiler"
-	"github.com/crossguard/crossguard/internal/linuxagent"
 	"github.com/crossguard/crossguard/internal/platform"
 	"github.com/crossguard/crossguard/internal/policy"
 	"github.com/crossguard/crossguard/internal/semantic"
@@ -116,14 +116,14 @@ func FuzzCompilePolicy(f *testing.F) {
 		if linuxCP.SemanticFingerprint != winCP.SemanticFingerprint {
 			t.Fatalf("targets diverged: linux=%s windows=%s", linuxCP.SemanticFingerprint, winCP.SemanticFingerprint)
 		}
-		script, err := linuxagent.Render(linuxCP)
+		script, err := linux.Render(linuxCP)
 		if err != nil {
 			t.Fatalf("compiled policy cannot be rendered: %v", err)
 		}
 		if strings.Contains(script, "flush ruleset") {
 			t.Fatal("rendered script may never flush the whole ruleset")
 		}
-		if !strings.Contains(script, linuxagent.FingerprintMarker+"="+linuxCP.SemanticFingerprint) {
+		if !strings.Contains(script, linux.FingerprintMarker+"="+linuxCP.SemanticFingerprint) {
 			t.Fatal("rendered script lost the drift marker")
 		}
 	})

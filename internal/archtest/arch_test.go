@@ -82,9 +82,17 @@ func load(t *testing.T) []sourceFile {
 // itself.
 func applyPolicyViolations(files []sourceFile) []string {
 	allowed := map[string]bool{
-		"github.com/crossguard/crossguard/internal/platform":     true,
-		"github.com/crossguard/crossguard/internal/linuxagent":   true,
-		"github.com/crossguard/crossguard/internal/windowsagent": true,
+		"github.com/crossguard/crossguard/internal/platform":      true,
+		"github.com/crossguard/crossguard/internal/agent/linux":   true,
+		"github.com/crossguard/crossguard/internal/agent/windows": true,
+		"github.com/crossguard/crossguard/internal/agent/rpc":     true,
+	}
+	// The RPC package is a transport adapter, not a second orchestration path:
+	// the management Engine still mints the ticket and the agent-side NftPlane
+	// still calls RequireArmedTicket. Its method is exempted from the AST rule
+	// because the call is a wire forward, not a direct local apply.
+	transport := map[string]bool{
+		"github.com/crossguard/crossguard/internal/agent/rpc": true,
 	}
 	var violations []string
 	for _, src := range files {
@@ -97,7 +105,7 @@ func applyPolicyViolations(files []sourceFile) []string {
 			if !ok || sel.Sel.Name != "ApplyPolicy" {
 				return true
 			}
-			if !allowed[src.pkg] || (!src.test && src.pkg != "github.com/crossguard/crossguard/internal/platform") {
+			if !allowed[src.pkg] || (!src.test && src.pkg != "github.com/crossguard/crossguard/internal/platform" && !transport[src.pkg]) {
 				violations = append(violations, src.fset.Position(call.Pos()).String())
 			}
 			return true
@@ -120,18 +128,18 @@ func TestApplyPolicyIsCalledOnlyByTheEngine(t *testing.T) {
 // analyser stops matching (AST change, rename), this test fails.
 func TestTheRuleActuallyDetectsViolations(t *testing.T) {
 	files := []sourceFile{
-		parseSource(t, "github.com/crossguard/crossguard/cmd/crossguard", "cmd/crossguard/main.go", false,
+		parseSource(t, "github.com/crossguard/crossguard/cmd/serverfw", "cmd/serverfw/main.go", false,
 			"package main\n\ntype plane interface{ ApplyPolicy() }\n\nfunc run(p plane) { p.ApplyPolicy() }\n"),
 		parseSource(t, "github.com/crossguard/crossguard/internal/platform", "internal/platform/apply.go", false,
 			"package platform\n\ntype plane interface{ ApplyPolicy() }\n\nfunc run(p plane) { p.ApplyPolicy() }\n"),
-		parseSource(t, "github.com/crossguard/crossguard/internal/linuxagent", "internal/linuxagent/plane_test.go", true,
-			"package linuxagent\n\ntype plane interface{ ApplyPolicy() }\n\nfunc run(p plane) { p.ApplyPolicy() }\n"),
+		parseSource(t, "github.com/crossguard/crossguard/internal/agent/linux", "internal/agent/linux/plane_test.go", true,
+			"package linux\n\ntype plane interface{ ApplyPolicy() }\n\nfunc run(p plane) { p.ApplyPolicy() }\n"),
 	}
 	got := applyPolicyViolations(files)
 	if len(got) != 1 {
 		t.Fatalf("expected exactly one violation (the CLI call), got %v", got)
 	}
-	if !strings.Contains(got[0], "cmd/crossguard/main.go") {
+	if !strings.Contains(got[0], "cmd/serverfw/main.go") {
 		t.Fatalf("the CLI call must be the one reported, got %v", got)
 	}
 }
@@ -152,14 +160,14 @@ func parseSource(t *testing.T, pkg, rel string, isTest bool, code string) source
 // rollback arming entirely.
 func TestNoShellOutsOutsideTheLinuxAgent(t *testing.T) {
 	const execPkg = "os/exec"
-	const owner = "github.com/crossguard/crossguard/internal/linuxagent"
+	const owner = "github.com/crossguard/crossguard/internal/agent/linux"
 	for _, src := range load(t) {
 		if src.pkg == owner {
 			continue
 		}
 		for _, imp := range src.file.Imports {
 			if strings.Trim(imp.Path.Value, `"`) == execPkg {
-				t.Errorf("%s imports %s; only internal/linuxagent may run external commands", src.path, execPkg)
+				t.Errorf("%s imports %s; only internal/agent/linux may run external commands", src.path, execPkg)
 			}
 		}
 	}
@@ -190,8 +198,8 @@ func TestNoFlushRulesetInSource(t *testing.T) {
 // planes must depend on DriverClient / Runner, never on a concrete executor.
 func TestPlanePackagesDoNotImportEachOther(t *testing.T) {
 	forbidden := map[string]string{
-		"github.com/crossguard/crossguard/internal/linuxagent":   "github.com/crossguard/crossguard/internal/windowsagent",
-		"github.com/crossguard/crossguard/internal/windowsagent": "github.com/crossguard/crossguard/internal/linuxagent",
+		"github.com/crossguard/crossguard/internal/agent/linux":   "github.com/crossguard/crossguard/internal/agent/windows",
+		"github.com/crossguard/crossguard/internal/agent/windows": "github.com/crossguard/crossguard/internal/agent/linux",
 	}
 	for _, src := range load(t) {
 		bad, ok := forbidden[src.pkg]
@@ -265,13 +273,13 @@ func TestTLSConfigNeverLowersTheFloor(t *testing.T) {
 
 // TestTLSFloorCheckerCatchesALoweredConfig proves the check is not vacuous.
 func TestTLSFloorCheckerCatchesALoweredConfig(t *testing.T) {
-	const header = "package management\n\nimport \"crypto/tls\"\n\n"
+	const header = "package api\n\nimport \"crypto/tls\"\n\n"
 	files := []sourceFile{
-		parseSource(t, "github.com/crossguard/crossguard/internal/management", "lowered.go", false,
+		parseSource(t, "github.com/crossguard/crossguard/internal/api", "lowered.go", false,
 			header+"var _ *tls.Config = &tls.Config{MinVersion: tls.VersionTLS12}\n"),
-		parseSource(t, "github.com/crossguard/crossguard/internal/management", "unset.go", false,
+		parseSource(t, "github.com/crossguard/crossguard/internal/api", "unset.go", false,
 			header+"var _ *tls.Config = &tls.Config{NextProtos: []string{\"h2\"}}\n"),
-		parseSource(t, "github.com/crossguard/crossguard/internal/management", "pinned.go", false,
+		parseSource(t, "github.com/crossguard/crossguard/internal/api", "pinned.go", false,
 			header+"var _ *tls.Config = &tls.Config{MinVersion: tls.VersionTLS13}\n"),
 	}
 	if got := tlsFloorViolations(files); len(got) != 2 {
@@ -287,10 +295,10 @@ func TestTLSFloorCheckerCatchesALoweredConfig(t *testing.T) {
 // Test files are exempt: a test may wire a concrete agent deliberately, while the
 // shipped code must stay agent-agnostic.
 func TestManagementPlaneNeverNamesAnAgent(t *testing.T) {
-	const plane = "github.com/crossguard/crossguard/internal/management"
+	const plane = "github.com/crossguard/crossguard/internal/api"
 	forbidden := map[string]string{
-		"github.com/crossguard/crossguard/internal/linuxagent":   "linux",
-		"github.com/crossguard/crossguard/internal/windowsagent": "windows",
+		"github.com/crossguard/crossguard/internal/agent/linux":   "linux",
+		"github.com/crossguard/crossguard/internal/agent/windows": "windows",
 	}
 	for _, src := range load(t) {
 		if src.pkg != plane || src.test {

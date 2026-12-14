@@ -7,7 +7,25 @@ import (
 
 // Validate runs the L1 (schema) and L2 (static semantics) layers. It never
 // mutates the policy. An empty result means the policy is compilable.
+//
+// The server catalog is checked twice on purpose: once as written (so a bad
+// entry names its own field) and once expanded into rules (so a catalog service
+// participates in duplicate-id, conflict and reachability checks exactly like a
+// hand-written rule). It is also where the declared management channels are
+// proven reachable: a policy that would cut the channel used to fix it must be
+// refused before a host is touched.
 func (p Policy) Validate() Violations {
+	vs := p.validateServices()
+	vs = append(vs, p.validateManagement()...)
+	expanded := p.Expanded()
+	vs = append(vs, expanded.validateRules()...)
+	vs = append(vs, p.checkManagement()...)
+	return vs
+}
+
+// validateRules is the L1/L2 pass over one rule list. Callers pass the expanded
+// policy so catalog-generated rules are validated like every other rule.
+func (p Policy) validateRules() Violations {
 	var vs Violations
 
 	if p.APIVersion != APIVersionV1 {

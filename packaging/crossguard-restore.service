@@ -1,0 +1,13 @@
+[Unit]
+Description=CrossGuard boot restore of the last confirmed nftables ruleset
+Documentation=file:///usr/share/doc/crossguard/server-deployment.md
+After=local-fs.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/crossguard-restore.sh /usr/sbin/nft /var/lib/crossguard/applied.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

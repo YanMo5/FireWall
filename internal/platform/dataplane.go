@@ -47,6 +47,20 @@ type CompiledRule struct {
 	Weight      uint64 `json:"weight,omitempty"`
 }
 
+// CompiledService is one service-catalog entry as it appears in the artefact.
+//
+// It is descriptive metadata for the console and for `serverfw compile`:
+// enforcement is the generated CompiledRule entries, not this list. It is
+// therefore excluded from SemanticFingerprint, which describes packet verdicts.
+type CompiledService struct {
+	Name     string   `json:"name"`
+	Protocol string   `json:"protocol"`
+	PortMin  int      `json:"portMin"`
+	PortMax  int      `json:"portMax,omitempty"`
+	Sources  []string `json:"allowFrom"`
+	Log      bool     `json:"log,omitempty"`
+}
+
 // CompiledPolicy is the artefact produced by the compiler and consumed by a
 // DataPlane. SemanticFingerprint covers the semantic content only, so two
 // targets that implement the same semantics produce the same fingerprint; G3
@@ -58,6 +72,9 @@ type CompiledPolicy struct {
 	Default    string         `json:"defaultAction"`
 	Stateful   bool           `json:"statefulAcceptEstablished"`
 	Rules      []CompiledRule `json:"rules"`
+	// Services is the server service catalog of the source document. It is
+	// informational: the rules above are what the data plane enforces.
+	Services []CompiledService `json:"services,omitempty"`
 	// SemanticFingerprint is "sha256:<hex>"; empty means "not compiled".
 	SemanticFingerprint string `json:"semanticFingerprint"`
 	// SourceChecksum is the sha256 of the canonical policy document, used for

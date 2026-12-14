@@ -10,6 +10,7 @@ package compiler
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/crossguard/crossguard/internal/platform"
 	"github.com/crossguard/crossguard/internal/policy"
@@ -105,10 +106,14 @@ func build(target platform.Target, p policy.Policy) (platform.CompiledPolicy, er
 		Stateful: true,
 	}
 
-	order := policy.SortedRules(p)
+	// The catalog is expanded first: a service entry is an ordinary inbound
+	// allow rule after this point, so it is ordered, weighted and fingerprinted
+	// exactly like a hand-written rule.
+	expanded := p.Expanded()
+	order := policy.SortedRules(expanded)
 	cp.Rules = make([]platform.CompiledRule, 0, len(order))
 	for i, idx := range order {
-		r := p.Spec.Rules[idx]
+		r := expanded.Spec.Rules[idx]
 		m, err := r.Match()
 		if err != nil {
 			// Unreachable: Validate already normalised every rule.
@@ -142,6 +147,43 @@ func build(target platform.Target, p policy.Policy) (platform.CompiledPolicy, er
 		return platform.CompiledPolicy{}, fmt.Errorf("compiler: canonicalise policy: %w", err)
 	}
 	cp.SourceChecksum = semantic.Checksum(canonical)
+	cp.Services = compiledServices(p.Spec.Services)
 	cp.SemanticFingerprint = semantic.Fingerprint(cp)
 	return cp, nil
+}
+
+// compiledServices projects the catalog into the artefact. Invalid entries are
+// skipped: Validate has already refused the document, so this never hides a
+// problem, it only keeps the projector total.
+func compiledServices(services []policy.Service) []platform.CompiledService {
+	if len(services) == 0 {
+		return nil
+	}
+	out := make([]platform.CompiledService, 0, len(services))
+	for _, svc := range services {
+		port, err := policy.ParsePort(svc.Port)
+		if err != nil || port.Any {
+			continue
+		}
+		sources := make([]string, 0, len(svc.AllowFrom))
+		for _, raw := range svc.AllowFrom {
+			src := strings.TrimSpace(raw)
+			if src == "" {
+				continue
+			}
+			sources = append(sources, src)
+		}
+		if len(sources) == 0 {
+			continue
+		}
+		out = append(out, platform.CompiledService{
+			Name:     svc.Name,
+			Protocol: string(svc.Protocol),
+			PortMin:  int(port.Min),
+			PortMax:  int(port.Max),
+			Sources:  sources,
+			Log:      svc.Log,
+		})
+	}
+	return out
 }
